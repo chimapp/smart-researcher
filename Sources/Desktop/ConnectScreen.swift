@@ -62,6 +62,10 @@ struct ConnectScreen: View {
         Divider()
         step(6, text("Start a new chat and ask:", "開新對話並輸入："),
              detail: text("“Search my Academic Folder for …”", "「搜尋我的學術資料夾：⋯」")) { EmptyView() }
+        // A rate-limited ChatGPT falls back to a model that ignores plugins and searches its own Library.
+        Label(text("ChatGPT not using your folder? You may have reached ChatGPT’s limit. Try again later.",
+                   "ChatGPT 沒有搜尋你的資料夾？可能已達使用上限，請稍後再試。"), systemImage: "info.circle")
+          .font(.callout).foregroundStyle(.secondary).padding(.leading, 44)
       }
       connectionStatus
     }
