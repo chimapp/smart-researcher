@@ -20,7 +20,7 @@ Build a native Mac companion that helps nontechnical PhD students in any field r
 |---|---|---|
 | `Sources/Desktop` | SwiftUI, library selection, preview and health | `make app-test` and [interactive trial](docs/maintainers/desktop-trial.md) |
 | `Sources/Library` | SQLite store, discovery, indexing, ranking, source identity and subject packs | `make app-test` |
-| `Sources/Worker` | PDFKit in a separate process reading a file descriptor | `make app-test` |
+| `Sources/Worker` | PDFKit in a separate process reading a file descriptor, and Vision text recognition of scanned pages from their pixels | `make app-test` |
 | `Sources/MCP` | Production-path STDIO helper, three read-only tools | `make verify` |
 | `tests/compat/MacProbe` | Earlier fictional compatibility probe | `make test`, `make desktop-test` |
 | `packaging` | Icon, plist and bundle assets | `make package-test` |

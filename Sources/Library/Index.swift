@@ -12,6 +12,9 @@ struct ScanProgress: Sendable {
   var changed = 0
   var removed = 0
   var currentFile = ""
+  var isRecognizing = false
+  var pagesToRecognize = 0
+  var pagesRecognized = 0
 }
 
 /// Thrown before reading starts when the caller declines the estimated work.
@@ -58,6 +61,8 @@ private let progressInterval: TimeInterval = 0.25
 
 struct ReaderLimits {
   var maxSeconds = 60.0
+  /// A batch of page images; the first after installation also waits for macOS to prepare its model.
+  var maxRecognitionSeconds = 240.0
   var maxMemoryBytes: UInt64 = 1 << 30
   var maxOutputBytes = 96 << 20
 
@@ -69,6 +74,7 @@ struct ReaderLimits {
       let values = override.split(separator: ",").compactMap { Double($0) }
       if values.count == 2 {
         limits.maxSeconds = values[0]
+        limits.maxRecognitionSeconds = values[0]
         limits.maxMemoryBytes = UInt64(values[1]) << 20
       }
     }
@@ -155,27 +161,53 @@ private func extractText(_ document: OpenedDocument, format: DocumentFormat, rea
   guard document.byteCount <= maxDocumentBytes, !document.sha256.isEmpty else {
     return Extraction(warning: "File exceeds 256 MB")
   }
+  let output = runReaders(
+    [readerProcess(reader, arguments: [format.rawValue], input: document.handle)],
+    maxSeconds: ReaderLimits.current.maxSeconds)
+  guard let json = output.json else { return Extraction(warning: output.stopReason) }
+  return (try? JSONDecoder().decode(Extraction.self, from: json)) ?? Extraction(warning: "Reader stopped")
+}
+
+/// One reader draws the pages from the untrusted document; a second recognizes text in the pixels alone.
+private func recognizePages(_ pages: [Int], of document: OpenedDocument, reader: URL) -> Recognition {
+  let pixels = Pipe()
+  let renderer = readerProcess(
+    reader, arguments: [renderCommand, pages.map(String.init).joined(separator: ",")], input: document.handle)
+  renderer.standardOutput = pixels
+  let recognizer = readerProcess(reader, arguments: [recognizeCommand], input: pixels)
+  let output = runReaders([renderer, recognizer], maxSeconds: ReaderLimits.current.maxRecognitionSeconds)
+  guard let json = output.json else { return Recognition(warning: output.stopReason) }
+  return (try? JSONDecoder().decode(Recognition.self, from: json)) ?? Recognition(warning: "Reader stopped")
+}
+
+private func readerProcess(_ reader: URL, arguments: [String], input: Any) -> Process {
   let process = Process()
   process.executableURL = reader
-  process.arguments = [format.rawValue]
-  process.standardInput = document.handle
+  process.arguments = arguments
+  process.standardInput = input
   process.standardError = FileHandle.nullDevice
   process.qualityOfService = .utility
+  return process
+}
+
+/// The last reader's JSON, or why the readers were stopped. Every reader must finish cleanly.
+private func runReaders(_ readers: [Process], maxSeconds: Double) -> (json: Data?, stopReason: String) {
   let output = Pipe()
-  process.standardOutput = output
+  readers.last?.standardOutput = output
   let limits = ReaderLimits.current
   let watchdog = ReaderWatchdog()
+  defer { for reader in readers where reader.isRunning { watchdog.kill(reader, reason: "Reader stopped") } }
   do {
-    try process.run()
-    let processID = process.processIdentifier
+    for reader in readers { try reader.run() }
+    let processIDs = readers.map(\.processIdentifier)
     let started = Date()
     let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
     timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
     timer.setEventHandler {
-      if Date().timeIntervalSince(started) > limits.maxSeconds {
-        watchdog.kill(process, reason: "Reader timed out")
-      } else if memoryFootprint(of: processID) > limits.maxMemoryBytes {
-        watchdog.kill(process, reason: "File needs too much memory")
+      if Date().timeIntervalSince(started) > maxSeconds {
+        for reader in readers { watchdog.kill(reader, reason: "Reader timed out") }
+      } else if processIDs.contains(where: { memoryFootprint(of: $0) > limits.maxMemoryBytes }) {
+        for reader in readers { watchdog.kill(reader, reason: "File needs too much memory") }
       }
     }
     timer.resume()
@@ -184,20 +216,17 @@ private func extractText(_ document: OpenedDocument, format: DocumentFormat, rea
     while let chunk = try output.fileHandleForReading.read(upToCount: 1 << 20), !chunk.isEmpty {
       json.append(chunk)
       if json.count > limits.maxOutputBytes {
-        watchdog.kill(process, reason: "Reader output too large")
+        for reader in readers { watchdog.kill(reader, reason: "Reader output too large") }
         break
       }
     }
-    process.waitUntilExit()
-    if !watchdog.stopReason.isEmpty { return Extraction(warning: watchdog.stopReason) }
-    if process.terminationStatus == 0, process.terminationReason == .exit {
-      return try JSONDecoder().decode(Extraction.self, from: json)
-    }
+    for reader in readers { reader.waitUntilExit() }
+    if !watchdog.stopReason.isEmpty { return (nil, watchdog.stopReason) }
+    if readers.allSatisfy({ $0.terminationStatus == 0 && $0.terminationReason == .exit }) { return (json, "") }
   } catch {
-    return Extraction(
-      warning: watchdog.stopReason.isEmpty ? "Could not run reader" : watchdog.stopReason)
+    return (nil, watchdog.stopReason.isEmpty ? "Could not run reader" : watchdog.stopReason)
   }
-  return Extraction(warning: "Reader stopped")
+  return (nil, "Reader stopped")
 }
 
 struct IndexedDocument {
@@ -424,15 +453,21 @@ extension Store {
       let title = extraction.embeddedTitle.isEmpty ? filename : extraction.embeddedTitle
       let author = extraction.embeddedAuthor
       let keywords = titleKeywords(filename: filename, title: title, author: author)
+      let warning = extraction.pagesToRecognize.isEmpty ? extraction.warning : awaitingRecognitionWarning
       try transaction {
         if let previous { try removeDocument(previous.sourceID) }
         try run(
           documentInsert,
           [
-            sourceID, path, identity, title, String(extraction.pages.count), extraction.warning,
+            sourceID, path, identity, title, String(extraction.pages.count), warning,
             extraction.sha256.isEmpty ? "" : opened.sha256, keywords, author, foldedForMatching(keywords),
           ])
         try addPages(extraction.pages, labels: extraction.pageLabels, to: sourceID, keywords: keywords)
+        for page in extraction.pagesToRecognize where (1...extraction.pages.count).contains(page) {
+          let label = page <= extraction.pageLabels.count ? extraction.pageLabels[page - 1] : ""
+          try run(
+            "INSERT OR IGNORE INTO pages_to_recognize VALUES(?,CAST(? AS INTEGER),?)", [sourceID, String(page), label])
+        }
       }
     }
     try transaction {
@@ -440,6 +475,24 @@ extension Store {
     }
     _ = try selectedFolder()
     try setValue(ISO8601DateFormatter().string(from: Date()), for: "lastScan")
+
+    // Scanned pages are approved on their own, so waiting pages never hold back new files.
+    let waitingPages = try pagesWaitingForRecognition()
+    if waitingPages > 0 {
+      var request = progress
+      request.needsReading = 0
+      request.bytesToRead = 0
+      request.pagesToRecognize = waitingPages
+      guard approveReading(request) else {
+        try setValue(awaitingApprovalStatus, for: "status")
+        finished = true
+        throw ReadingNeedsApproval(progress: request)
+      }
+    }
+    progress.pagesToRecognize = waitingPages
+    if waitingPages > 0 {
+      try recognizeWaitingPages(in: folder, reader: reader, progress: &progress, isCancelled: isCancelled, report: report)
+    }
     let status =
       someFoldersNotDownloaded ? notDownloadedStatus : someFoldersUnreadable ? "some folders unavailable" : "ready"
     try setValue(status, for: "status")
@@ -452,27 +505,135 @@ extension Store {
     var reusedTextIDs = Set<String>()
     let packs = try enabledSubjectPacks()
     for (index, text) in pages.enumerated() where !text.isEmpty {
-      let textHash = hexString(SHA256.hash(data: Data(text.utf8)))
-      var textID = try run("SELECT id FROM page_texts WHERE sha256=?", [textHash]).first?.first
-      if let existing = textID {
-        reusedTextIDs.insert(existing)
-      } else {
-        try run("INSERT INTO page_texts(sha256,use_count) VALUES(?,0)", [textHash])
-        let created = String(lastInsertedRowID)
-        try run(
-          """
-          INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title)
-          VALUES(CAST(? AS INTEGER),?,?,?,?)
-          """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords)])
-        try addSubjectCitations(in: text, textID: created, packs: packs)
-        textID = created
-      }
-      try run(
-        "INSERT INTO document_pages VALUES(?,CAST(? AS INTEGER),CAST(? AS INTEGER),?)",
-        [sourceID, String(index + 1), textID!, index < labels.count ? labels[index] : ""])
-      try run("UPDATE page_texts SET use_count=use_count+1 WHERE id=CAST(? AS INTEGER)", [textID!])
+      let stored = try storedText(text, keywords: keywords, packs: packs)
+      if stored.isShared { reusedTextIDs.insert(stored.id) }
+      try addPage(index + 1, textID: stored.id, label: index < labels.count ? labels[index] : "", to: sourceID)
     }
     for textID in reusedTextIDs { try refreshTitleKeywords(ofText: textID) }
+  }
+
+  /// Caller holds a transaction. Identical page texts are stored and searched once.
+  private func storedText(_ text: String, keywords: String, packs: [SubjectPack]) throws -> (id: String, isShared: Bool) {
+    let textHash = hexString(SHA256.hash(data: Data(text.utf8)))
+    if let existing = try run("SELECT id FROM page_texts WHERE sha256=?", [textHash]).first?.first {
+      return (existing, true)
+    }
+    try run("INSERT INTO page_texts(sha256,use_count) VALUES(?,0)", [textHash])
+    let created = String(lastInsertedRowID)
+    try run(
+      """
+      INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title)
+      VALUES(CAST(? AS INTEGER),?,?,?,?)
+      """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords)])
+    try addSubjectCitations(in: text, textID: created, packs: packs)
+    return (created, false)
+  }
+
+  /// Caller holds a transaction.
+  private func addPage(_ page: Int, textID: String, label: String, to sourceID: String, recognized: Bool = false) throws {
+    try run(
+      "INSERT INTO document_pages VALUES(?,CAST(? AS INTEGER),CAST(? AS INTEGER),?,CAST(? AS INTEGER))",
+      [sourceID, String(page), textID, label, recognized ? "1" : "0"])
+    try run("UPDATE page_texts SET use_count=use_count+1 WHERE id=CAST(? AS INTEGER)", [textID])
+  }
+
+  /// Pages waiting across the library, counting identical files once.
+  func pagesWaitingForRecognition() throws -> Int {
+    Int(
+      try run(
+        """
+        SELECT count(*) FROM (SELECT DISTINCT d.sha256, r.page FROM pages_to_recognize r
+          JOIN documents d ON d.source_id=r.source_id)
+        """
+      ).first?.first ?? "") ?? 0
+  }
+
+  /// Reads waiting pages from their images in small batches, so quitting loses at most one batch.
+  private func recognizeWaitingPages(
+    in folder: URL, reader: URL, progress: inout ScanProgress, isCancelled: () -> Bool,
+    report: (ScanProgress) -> Void
+  ) throws {
+    progress.isRecognizing = true
+    progress.pagesRecognized = 0
+    report(progress)
+    let works = try run(
+      """
+      SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
+      JOIN documents d ON d.source_id=r.source_id GROUP BY d.sha256 ORDER BY min(d.path)
+      """)
+    for work in works {
+      let sha256 = work[0]
+      let pages = Set(work[1].split(separator: ",").compactMap { Int($0) }).sorted()
+      let copies = try run("SELECT path, file_identity, source_id FROM documents WHERE sha256=? ORDER BY path", [sha256])
+      for batch in stride(from: 0, to: pages.count, by: maxPagesPerRecognition).map({
+        Array(pages[$0..<min($0 + maxPagesPerRecognition, pages.count)])
+      }) {
+        if isCancelled() { throw CancellationError() }
+        if DiskReserve.isLow {
+          try setValue("low disk space", for: "status")
+          throw LibraryError(.diskAlmostFull)
+        }
+        let readable = copies.lazy.compactMap { copy -> (path: String, opened: OpenedDocument)? in
+          guard let file = try? verifiedFile(in: folder, relativePath: copy[0], expectedIdentity: copy[1]),
+            let opened = openDocument(file), opened.sha256 == sha256
+          else { return nil }
+          return (copy[0], opened)
+        }.first
+        // An unreadable file keeps its pages waiting for the next check.
+        guard let readable else { break }
+        progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
+        report(progress)
+        let recognition = recognizePages(batch, of: readable.opened, reader: reader)
+        if isCancelled() { throw CancellationError() }
+        let textByPage = recognition.sha256 == sha256
+          ? Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first }) : [:]
+        try transaction {
+          let packs = try enabledSubjectPacks()
+          for page in batch {
+            for copy in copies {
+              try storeRecognizedText(textByPage[page] ?? "", page: page, sourceID: copy[2], packs: packs)
+            }
+          }
+        }
+        progress.pagesRecognized += batch.count
+        report(progress)
+      }
+      try run(
+        """
+        UPDATE documents SET warning=CASE
+            WHEN EXISTS(SELECT 1 FROM pages_to_recognize r WHERE r.source_id=documents.source_id) THEN ?1
+            WHEN NOT EXISTS(SELECT 1 FROM document_pages p WHERE p.source_id=documents.source_id) THEN ?2
+            ELSE '' END
+        WHERE sha256=?3 AND warning IN (?1, ?2, '')
+        """, [awaitingRecognitionWarning, noTextWarning, sha256])
+    }
+    progress.isRecognizing = false
+    progress.currentFile = ""
+  }
+
+  /// Caller holds a transaction. Keeps a page's own text when it says more than the recognized text.
+  private func storeRecognizedText(_ text: String, page: Int, sourceID: String, packs: [SubjectPack]) throws {
+    guard
+      let label = try run(
+        "DELETE FROM pages_to_recognize WHERE source_id=? AND page=CAST(? AS INTEGER) RETURNING page_label",
+        [sourceID, String(page)]
+      ).first?.first
+    else { return }
+    let existing = try run(
+      """
+      SELECT p.text_id, t.body FROM document_pages p JOIN text_search t ON t.rowid=p.text_id
+      WHERE p.source_id=? AND p.page=CAST(? AS INTEGER)
+      """, [sourceID, String(page)]
+    ).first
+    guard usefulCharacterCount(text) > usefulCharacterCount(existing?[1] ?? "") else { return }
+    if let existing {
+      try run("DELETE FROM document_pages WHERE source_id=? AND page=CAST(? AS INTEGER)", [sourceID, String(page)])
+      try releaseText(existing[0])
+    }
+    let keywords = try run("SELECT title_keywords FROM documents WHERE source_id=?", [sourceID]).first?.first ?? ""
+    let stored = try storedText(text, keywords: keywords, packs: packs)
+    try addPage(page, textID: stored.id, label: label, to: sourceID, recognized: true)
+    if stored.isShared { try refreshTitleKeywords(ofText: stored.id) }
   }
 
   /// Caller holds a transaction. Identical bytes share every page text without parsing.
@@ -487,7 +648,10 @@ extension Store {
       [sourceID, path, identity, original.title, details[0], details[1], original.sha256, keywords,
        original.author, foldedForMatching(keywords)])
     try run(
-      "INSERT INTO document_pages SELECT ?, page, text_id, page_label FROM document_pages WHERE source_id=?",
+      "INSERT INTO document_pages SELECT ?, page, text_id, page_label, recognized FROM document_pages WHERE source_id=?",
+      [sourceID, original.sourceID])
+    try run(
+      "INSERT INTO pages_to_recognize SELECT ?, page, page_label FROM pages_to_recognize WHERE source_id=?",
       [sourceID, original.sourceID])
     try run(
       """

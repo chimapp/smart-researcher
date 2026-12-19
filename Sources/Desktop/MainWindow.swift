@@ -154,8 +154,8 @@ private struct Confirmations: ViewModifier {
         Text(folderChoiceMessage(choice))
       }
       .alert(
-        text("Read \(fileCount(model.readingToConfirm?.count ?? 0, text))?",
-             "讀取 \(fileCount(model.readingToConfirm?.count ?? 0, text))？"),
+        text("Read \(model.readingToConfirm.map { readingAmount($0, text) } ?? "")?",
+             "讀取 \(model.readingToConfirm.map { readingAmount($0, text) } ?? "")？"),
         isPresented: isPresented($model.readingToConfirm), presenting: model.readingToConfirm
       ) { _ in
         Button(text("Start Reading", "開始讀取")) { model.startPendingReading() }

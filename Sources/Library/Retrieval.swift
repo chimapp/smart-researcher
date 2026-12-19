@@ -15,6 +15,7 @@ struct Hit: Identifiable {
   var revision = ""
   var pageLabel = ""
   var pageLabelRepeats = false
+  var isRecognized = false
   var id: String { "\(sourceID):\(page)" }
 
   var filename: String { String(path.split(separator: "/").last ?? "") }
@@ -36,6 +37,7 @@ struct Hit: Identifiable {
       if !pageLabel.isEmpty { citation["chapter"] = pageLabel }
     }
     if !revision.isEmpty { citation["revision"] = revision }
+    if isRecognized { citation["recognized_from_scan"] = true }
     if !author.isEmpty { citation["unverified_author"] = author }
     if !citedReferences.isEmpty { citation["cites_as"] = citedReferences }
     if otherLocationCount > 0 {
@@ -61,6 +63,7 @@ private struct PageLocation {
   let author: String
   let pageLabel: String
   let pageLabelRepeats: Bool
+  let isRecognized: Bool
 
   init(_ row: Store.Row) {
     sourceID = row[0]
@@ -74,6 +77,7 @@ private struct PageLocation {
     author = row[8]
     pageLabel = row[9]
     pageLabelRepeats = !pageLabel.isEmpty && (Int(row[10]) ?? 0) > 1
+    isRecognized = row[11] == "1"
   }
 }
 
@@ -251,7 +255,8 @@ extension Store {
         """
         SELECT d.source_id,d.path,d.title,p.page,d.file_identity,d.warning,d.sha256,d.title_keywords,
             d.author, p.page_label,
-            (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label)
+            (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label),
+            p.recognized
         FROM document_pages p JOIN documents d ON d.source_id=p.source_id
         WHERE p.text_id=CAST(?1 AS INTEGER) AND instr(lower('/'||d.path),lower(?2))>0
             AND instr(d.attribution,?3)>0
@@ -281,6 +286,7 @@ extension Store {
       hit.revision = revisionLabel(cited.documentSHA256)
       hit.pageLabel = cited.pageLabel
       hit.pageLabelRepeats = cited.pageLabelRepeats
+      hit.isRecognized = cited.isRecognized
       hit.otherLocationCount = otherLocations.count
       hit.otherFilenames = Array(
         Set(otherLocations.map { String($0.path.split(separator: "/").last ?? "") })
@@ -318,7 +324,8 @@ extension Store {
       let row = try run(
         """
         SELECT d.source_id,d.path,d.title,t.body,d.file_identity,d.warning,d.sha256,p.page_label,
-            (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label)
+            (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label),
+            p.recognized
         FROM documents d
         JOIN document_pages p ON p.source_id=d.source_id JOIN text_search t ON t.rowid=p.text_id
         WHERE d.source_id=? AND p.page=CAST(? AS INTEGER)
@@ -334,6 +341,7 @@ extension Store {
     hit.revision = revisionLabel(row[6])
     hit.pageLabel = row[7]
     hit.pageLabelRepeats = !hit.pageLabel.isEmpty && (Int(row[8]) ?? 0) > 1
+    hit.isRecognized = row[9] == "1"
     return hit
   }
 
@@ -353,12 +361,16 @@ extension Store {
     }
     let pages = try run(
       """
-      SELECT p.page, t.body FROM document_pages p JOIN text_search t ON t.rowid=p.text_id
+      SELECT p.page, t.body, p.recognized FROM document_pages p JOIN text_search t ON t.rowid=p.text_id
       WHERE p.source_id=? ORDER BY p.page
       """, [validated]
-    ).map { (number: Int($0[0]) ?? 0, text: $0[1]) }
-    let check = checkQuote(quote, pages: pages)
-    let outcome = check.pages.isEmpty ? "none" : check.differences.isEmpty ? "exact" : "normalized"
+    )
+    let check = checkQuote(quote, pages: pages.map { (number: Int($0[0]) ?? 0, text: $0[1]) })
+    let recognizedPages = Set(pages.filter { $0[2] == "1" }.compactMap { Int($0[0]) })
+    // Recognized text can misread letters, so only the page image can confirm the wording.
+    let foundOnlyInScans = !check.pages.isEmpty && check.pages.allSatisfy(recognizedPages.contains)
+    let outcome =
+      check.pages.isEmpty ? "none" : foundOnlyInScans ? "recognized" : check.differences.isEmpty ? "exact" : "normalized"
     let isRepeated = check.pages.count > 1 || check.occurrences.count > 1
     let hasFixedPages = DocumentFormat(path: document[0])?.hasFixedPages ?? true
     // Files without fixed pages report sections, so ChatGPT never presents a section as a page.
@@ -377,6 +389,8 @@ extension Store {
         "Single extracted pages or sections. Quote the verbatim text, not the request. A match never shows that a passage supports an interpretation.",
     ]
     if !check.differences.isEmpty { result["ignored_differences"] = check.differences.map(\.rawValue) }
+    let scannedMatches = check.pages.filter(recognizedPages.contains)
+    if !scannedMatches.isEmpty { result["recognized_from_scan_pages"] = Array(scannedMatches.prefix(20)) }
     return result
   }
 }

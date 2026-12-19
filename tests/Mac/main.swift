@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import CoreImage
 import CoreText
 import Foundation
 
@@ -18,6 +20,62 @@ func writePDF(_ url: URL, pages: [String], author: String? = nil) throws {
         string: lineText,
         attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
       CTLineDraw(CTLineCreateWithAttributedString(line), context)
+    }
+    context.endPDFPage()
+  }
+  context.closePDF()
+}
+
+struct ScannedPageSpecification: Decodable {
+  /// One string per column; empty for a page that is only a picture.
+  let columns: [String]
+  let hasTextLayer: Bool?
+}
+
+/// An A4 page image like a library photocopy: slightly tilted, blurred and grey.
+func scannedPageImage(_ columns: [String]) -> CGImage {
+  let width = 1240, height = 1754
+  let image = NSImage(size: NSSize(width: width, height: height))
+  image.lockFocusFlipped(true)
+  NSColor.white.setFill()
+  NSRect(x: 0, y: 0, width: width, height: height).fill()
+  let font = NSFont(name: "Songti TC", size: 25) ?? .systemFont(ofSize: 25)
+  let style = NSMutableParagraphStyle()
+  style.lineSpacing = 9
+  let margin = 130.0, gap = 60.0
+  let columnWidth = (Double(width) - 2 * margin - gap * Double(max(columns.count - 1, 0))) / Double(max(columns.count, 1))
+  for (index, text) in columns.enumerated() {
+    let frame = NSRect(x: margin + Double(index) * (columnWidth + gap), y: 150, width: columnWidth, height: 1400)
+    NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: style]).draw(in: frame)
+  }
+  if columns.isEmpty {
+    NSColor.darkGray.setFill()
+    NSBezierPath(ovalIn: NSRect(x: 320, y: 500, width: 600, height: 600)).fill()
+  }
+  image.unlockFocus()
+  var picture = CIImage(cgImage: image.cgImage(forProposedRect: nil, context: nil, hints: nil)!)
+  let extent = picture.extent
+  picture = picture.transformed(by: CGAffineTransform(rotationAngle: 0.01)).applyingGaussianBlur(sigma: 0.8)
+    .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 0.85, kCIInputBrightnessKey: -0.04])
+  return CIContext().createCGImage(picture, from: extent)!
+}
+
+func writeScannedPDF(_ url: URL, pages: [ScannedPageSpecification]) throws {
+  try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+  var pageBox = CGRect(x: 0, y: 0, width: 595, height: 842)
+  let context = CGContext(url as CFURL, mediaBox: &pageBox, nil)!
+  let font = CTFontCreateWithName("Helvetica" as CFString, 11, nil)
+  for page in pages {
+    context.beginPDFPage(nil)
+    if page.hasTextLayer == true {
+      for (lineNumber, lineText) in page.columns.joined(separator: "\n").components(separatedBy: "\n").enumerated() {
+        context.textPosition = CGPoint(x: 42, y: 780 - CGFloat(lineNumber) * 16)
+        let line = NSAttributedString(
+          string: lineText, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        CTLineDraw(CTLineCreateWithAttributedString(line), context)
+      }
+    } else {
+      context.draw(scannedPageImage(page.columns), in: pageBox)
     }
     context.endPDFPage()
   }
@@ -65,6 +123,15 @@ do {
     for (relativePath, pdf) in specification {
       try writePDF(folder.appendingPathComponent(relativePath), pages: pdf.pages, author: pdf.author)
     }
+  case "write-scans":
+    let specification = try JSONDecoder().decode(
+      [String: [ScannedPageSpecification]].self, from: FileHandle.standardInput.readToEnd() ?? Data())
+    for (relativePath, pages) in specification {
+      try writeScannedPDF(folder.appendingPathComponent(relativePath), pages: pages)
+    }
+  case "scan-pages":
+    let final = try store.scan(reader: reader)
+    print("\(final.parsed) \(final.pagesRecognized)")
   case "select": try store.chooseFolder(folder)
   case "forget": try store.chooseFolder(nil)
   case "scan":

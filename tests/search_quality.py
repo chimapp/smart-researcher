@@ -110,7 +110,7 @@ def pilot_upgrade(lab):
     assert json.loads((lab.profile / "settings.json").read_text())["path"] == str(root)
     assert lab.driver("scan") == "1"
     assert len(lab.search("upgrade")["matches"]) == 1
-    assert query_count(lab, "pragma user_version") == 6
+    assert query_count(lab, "pragma user_version") == 7
     print("PASS: pilot 0.2 index upgraded by rebuilding for the same folder; helper waits for the app")
 
 

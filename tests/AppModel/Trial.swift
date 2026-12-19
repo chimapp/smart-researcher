@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 @main
@@ -74,6 +75,26 @@ struct AppTrial {
     precondition(
       relaunched.pendingReading == nil && relaunched.checkOutcome?.changed == 1
         && relaunched.scanStatus == "ready", "consented reading finishes and reports the change")
+
+    var pageBox = CGRect(x: 0, y: 0, width: 300, height: 400)
+    let picture = CGContext(folder.appendingPathComponent("Picture.pdf") as CFURL, mediaBox: &pageBox, nil)!
+    picture.beginPDFPage(nil)
+    picture.fill(CGRect(x: 50, y: 50, width: 200, height: 300))
+    picture.endPDFPage()
+    picture.closePDF()
+    relaunched.longWorkThreshold = 0.3
+    relaunched.scan(trigger: .user)
+    try await waitUntil { !relaunched.isBusy }
+    precondition(
+      relaunched.pendingReading?.count == 0 && relaunched.pendingReading?.scannedPages == 1
+        && relaunched.searchableFiles == 3, "a new file is read at once while its scanned page waits for consent")
+    relaunched.startPendingReading()
+    try await waitUntil { !relaunched.isBusy }
+    precondition(
+      relaunched.pendingReading == nil && relaunched.scanStatus == "ready"
+        && relaunched.fileWarnings.contains { $0.message == noTextWarning }, "a picture-only page is reported as such")
+    try FileManager.default.removeItem(at: folder.appendingPathComponent("Picture.pdf"))
+    relaunched.longWorkThreshold = 0
     relaunched.requestSubjectPack(biblePack.id, on: true)
     precondition(
       relaunched.subjectPackToConfirm?.packID == biblePack.id && !relaunched.isBusy, "a long switch asks first")

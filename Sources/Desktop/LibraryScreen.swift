@@ -90,7 +90,23 @@ struct LibraryScreen: View {
 
   @ViewBuilder private var folderStatus: some View {
     let progress = model.progress
-    if model.isScanning && !progress.isFindingFiles && progress.needsReading > 0 {
+    if model.isScanning && progress.isRecognizing && progress.pagesToRecognize > 0 {
+      ProgressBar(fraction: Double(progress.pagesRecognized) / Double(progress.pagesToRecognize))
+      HStack {
+        Text(
+          text(
+            "Reading scanned pages · \(progress.pagesRecognized) of \(progress.pagesToRecognize)",
+            "正在讀取掃描頁面 · \(progress.pagesRecognized) / \(progress.pagesToRecognize)"))
+        if let seconds = model.secondsRemaining {
+          Text("· " + text("\(durationPhrase(seconds, text)) left", "剩\(durationPhrase(seconds, text))"))
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button(text("Pause", "暫停")) { model.pauseScan() }.buttonStyle(TextButtonStyle())
+          .help(text("Pause if your Mac feels slow. Reading continues by itself in 10 minutes.",
+                     "Mac 變慢時可以暫停，10 分鐘後會自動繼續。"))
+      }
+    } else if model.isScanning && !progress.isFindingFiles && progress.needsReading > 0 {
       ProgressBar(fraction: Double(progress.parsed) / Double(progress.needsReading))
       HStack {
         Text(
@@ -126,8 +142,8 @@ struct LibraryScreen: View {
         Image(systemName: "clock").foregroundStyle(.secondary)
         Text(
           text(
-            "\(fileCount(waiting.count, text)) not read yet · takes \(durationPhrase(waiting.seconds, text))",
-            "\(fileCount(waiting.count, text)) 尚未讀取 · 需時\(durationPhrase(waiting.seconds, text))"))
+            "\(readingAmount(waiting, text)) not read yet · takes \(durationPhrase(waiting.seconds, text))",
+            "\(readingAmount(waiting, text)) 尚未讀取 · 需時\(durationPhrase(waiting.seconds, text))"))
         Spacer()
         Button(text("Start Reading", "開始讀取")) { model.startPendingReading() }.buttonStyle(PrimaryButtonStyle())
       }

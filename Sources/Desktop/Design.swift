@@ -54,10 +54,12 @@ struct StepRow<Action: View>: View {
 /// Reader warnings are technical; the window shows what they mean for the researcher.
 func plainReason(for warning: String, _ text: Localizer) -> String {
   switch warning {
-  case "No text found · check scan":
+  case noTextWarning:
     text("Scanned pages only, no text to search", "只有掃描圖片，沒有可搜尋的文字")
   case "Locked or copying restricted":
     text("Protected by the publisher", "受出版商保護")
+  case awaitingRecognitionWarning:
+    text("Scanned pages not read yet", "掃描頁面尚未讀取")
   case notDownloadedWarning:
     text("Not downloaded to this Mac", "尚未下載到這部 Mac")
   case unreadableWarning:
@@ -161,6 +163,21 @@ func durationPhrase(_ seconds: TimeInterval, _ text: Localizer) -> String {
 
 func fileCount(_ count: Int, _ text: Localizer) -> String {
   count == 1 ? text("1 file", "1 個檔案") : text("\(count) files", "\(count) 個檔案")
+}
+
+func scannedPageCount(_ count: Int, _ text: Localizer) -> String {
+  count == 1 ? text("1 scanned page", "1 個掃描頁面") : text("\(count) scanned pages", "\(count) 個掃描頁面")
+}
+
+/// Files, scanned pages, or both, for the question before reading.
+func readingAmount(_ estimate: ReadingEstimate, _ text: Localizer) -> String {
+  switch (estimate.count, estimate.scannedPages) {
+  case (_, 0): fileCount(estimate.count, text)
+  case (0, let pages): scannedPageCount(pages, text)
+  case (let files, let pages):
+    text("\(fileCount(files, text)) and \(scannedPageCount(pages, text))",
+         "\(fileCount(files, text))和\(scannedPageCount(pages, text))")
+  }
 }
 
 func outcomePhrase(_ outcome: CheckOutcome, _ text: Localizer) -> String {

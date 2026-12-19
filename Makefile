@@ -104,6 +104,7 @@ app-test: app .build/bin/driver .build/bin/model-test
 	python3 tests/library.py
 	python3 tests/hardening.py
 	python3 tests/formats.py
+	python3 tests/scanned.py
 	python3 tests/search_quality.py && python3 tests/benchmark.py
 
 verify: doctor check desktop-test package-test .build/bin/driver .build/bin/model-test

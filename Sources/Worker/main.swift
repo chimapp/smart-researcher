@@ -3,6 +3,7 @@ import Compression
 import CryptoKit
 import Foundation
 import PDFKit
+import Vision
 
 let maxPageCount = 5000
 let maxTextBytes = 24 << 20
@@ -10,9 +11,11 @@ let maxTextBytes = 24 << 20
 let sectionCharacterLimit = 3000
 
 /// Document content is untrusted: no child processes, file writes or core dumps.
-func restrictProcess() {
+/// Text recognition sees only page pixels, never the document, and Vision needs its temporary files.
+func restrictProcess(allowsFileWrites: Bool = false) {
   signal(SIGXFSZ, SIG_IGN)
-  let limits = [(RLIMIT_NPROC, 0), (RLIMIT_FSIZE, 0), (RLIMIT_CORE, 0), (RLIMIT_CPU, 120)]
+  var limits = [(RLIMIT_NPROC, 0), (RLIMIT_CORE, 0), (RLIMIT_CPU, 120)]
+  if !allowsFileWrites { limits.append((RLIMIT_FSIZE, 0)) }
   for (resource, value) in limits {
     var limit = rlimit(rlim_cur: rlim_t(value), rlim_max: rlim_t(value))
     guard setrlimit(resource, &limit) == 0 else { exit(3) }
@@ -38,12 +41,15 @@ func extractPDF(_ bytes: Data) -> Extraction {
   }
   var pages = [String]()
   var pageLabels = [String]()
+  var pagesToRecognize = [Int]()
   var totalTextBytes = 0
   for pageIndex in 0..<document.pageCount {
-    let text = autoreleasepool {
+    var text = autoreleasepool {
       (document.page(at: pageIndex)?.string ?? "").replacingOccurrences(of: "\0", with: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    if hasBrokenText(text) { text = "" }
+    if usefulCharacterCount(text) < minimumPageCharacters { pagesToRecognize.append(pageIndex + 1) }
     totalTextBytes += text.utf8.count
     guard totalTextBytes <= maxTextBytes else { return Extraction(warning: "Text limit exceeded") }
     pages.append(text)
@@ -51,17 +57,130 @@ func extractPDF(_ bytes: Data) -> Extraction {
     let label = document.page(at: pageIndex)?.label ?? ""
     pageLabels.append(label == String(pageIndex + 1) ? "" : String(label.prefix(32)))
   }
-  guard pages.contains(where: { !$0.isEmpty }) else {
-    return Extraction(warning: "No text found · check scan")
-  }
   func metadata(_ attribute: PDFDocumentAttribute) -> String {
     printable(document.documentAttributes?[attribute] as? String ?? "")
   }
-  let blankPageCount = pages.filter(\.isEmpty).count
   return Extraction(
     pages: pages, pageLabels: pageLabels, embeddedTitle: metadata(.titleAttribute),
-    embeddedAuthor: metadata(.authorAttribute),
-    warning: blankPageCount > 0 ? "\(blankPageCount) pages without text" : "")
+    embeddedAuthor: metadata(.authorAttribute), pagesToRecognize: pagesToRecognize)
+}
+
+/// Fewer characters than this may be a scan with a stray page number, so the page is also recognized.
+let minimumPageCharacters = 20
+
+/// Fonts without a character map give private-use or replacement characters instead of words.
+func hasBrokenText(_ text: String) -> Bool {
+  let scalars = text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
+  let broken = scalars.filter { $0.value == 0xFFFD || (0xE000...0xF8FF).contains($0.value) }
+  return !scalars.isEmpty && broken.count * 10 > scalars.count * 3
+}
+
+func isHan(_ scalar: Unicode.Scalar) -> Bool {
+  (0x3400...0x9FFF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value)
+}
+
+/// Grey pixels at about 300 dpi, capped so a poster-sized page stays within the reader's memory limit.
+func grayPixels(of page: PDFPage) -> (width: Int, height: Int, pixels: Data)? {
+  var size = page.bounds(for: .mediaBox).size
+  if page.rotation % 180 != 0 { size = NSSize(width: size.height, height: size.width) }
+  guard size.width > 0, size.height > 0 else { return nil }
+  let scale = min(CGFloat(maxPageImageSide) / max(size.width, size.height), 300.0 / 72)
+  let width = max(1, Int(size.width * scale)), height = max(1, Int(size.height * scale))
+  guard
+    let image = page.thumbnail(of: NSSize(width: width, height: height), for: .mediaBox)
+      .cgImage(forProposedRect: nil, context: nil, hints: nil),
+    let context = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+  else { return nil }
+  context.setFillColor(gray: 1, alpha: 1)
+  context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+  context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+  guard let bytes = context.data else { return nil }
+  return (width, height, Data(bytes: bytes, count: width * height))
+}
+
+func littleEndianBytes(_ value: Int) -> Data {
+  withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) }
+}
+
+func recognizeText(in image: CGImage, languages: [String]) -> String {
+  let request = VNRecognizeTextRequest()
+  request.recognitionLevel = .accurate
+  request.usesLanguageCorrection = true
+  request.recognitionLanguages = languages
+  try? VNImageRequestHandler(cgImage: image).perform([request])
+  return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+}
+
+/// The Chinese model also reads English and mixed pages, but pure English reads better with its own model.
+func recognizeText(on image: CGImage) -> String {
+  let mixed = recognizeText(in: image, languages: ["zh-Hant", "zh-Hans", "en-US"])
+  let hanCount = mixed.unicodeScalars.filter(isHan).count
+  guard usefulCharacterCount(mixed) > 0, hanCount * 20 < usefulCharacterCount(mixed) else { return mixed }
+  return recognizeText(in: image, languages: ["en-US"])
+}
+
+/// Writes the document's SHA-256, then each page as page, width and height (UInt32 little-endian) and its pixels.
+func renderPDFPages(_ bytes: Data, pageNumbers: [Int]) -> Bool {
+  guard let document = PDFDocument(data: bytes), !document.isLocked, document.allowsCopying,
+    !pageNumbers.isEmpty, pageNumbers.count <= maxPagesPerRecognition,
+    pageNumbers.allSatisfy({ (1...min(document.pageCount, maxPageCount)).contains($0) })
+  else { return false }
+  FileHandle.standardOutput.write(Data(sha256Hex(bytes).utf8))
+  for pageNumber in pageNumbers {
+    autoreleasepool {
+      let rendered = document.page(at: pageNumber - 1).flatMap(grayPixels(of:))
+      FileHandle.standardOutput.write(
+        littleEndianBytes(pageNumber) + littleEndianBytes(rendered?.width ?? 0)
+          + littleEndianBytes(rendered?.height ?? 0))
+      if let rendered { FileHandle.standardOutput.write(rendered.pixels) }
+    }
+  }
+  return true
+}
+
+func readExactly(_ count: Int) -> Data? {
+  var data = Data()
+  while data.count < count {
+    guard let chunk = try? FileHandle.standardInput.read(upToCount: count - data.count), !chunk.isEmpty else {
+      return nil
+    }
+    data.append(chunk)
+  }
+  return data
+}
+
+/// Reads what renderPDFPages wrote. Never sees the document itself.
+func recognizeRenderedPages() -> Recognition {
+  guard let sha256 = readExactly(64).map({ String(decoding: $0, as: UTF8.self) }),
+    sha256.allSatisfy(\.isHexDigit)
+  else { return Recognition(warning: "Reader stopped") }
+  var recognition = Recognition(sha256: sha256)
+  while let header = try? FileHandle.standardInput.read(upToCount: 12), !header.isEmpty {
+    let values = header.count == 12
+      ? (0..<3).map { index in Int(header.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: index * 4, as: UInt32.self).littleEndian }) }
+      : []
+    guard values.count == 3, recognition.pages.count < maxPagesPerRecognition,
+      (1...maxPageCount).contains(values[0]), values[1] <= maxPageImageSide, values[2] <= maxPageImageSide
+    else { return Recognition(warning: "Invalid pages") }
+    let (pageNumber, width, height) = (values[0], values[1], values[2])
+    var text = ""
+    if width > 0 && height > 0 {
+      guard let pixels = readExactly(width * height) else { return Recognition(warning: "Reader stopped") }
+      text = autoreleasepool {
+        guard let provider = CGDataProvider(data: pixels as CFData),
+          let image = CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return "" }
+        return recognizeText(on: image)
+      }
+    }
+    recognition.pages.append(RecognizedPage(page: pageNumber, text: String(text.prefix(maxRecognizedPageCharacters))))
+  }
+  return recognition
 }
 
 /// A chapter or document body; each of its sections keeps the chapter title as its label.
@@ -360,6 +479,15 @@ func extractDocument(format: DocumentFormat) -> Extraction {
   return extraction
 }
 
-restrictProcess()
-let format = CommandLine.arguments.dropFirst().first.flatMap(DocumentFormat.init(rawValue:)) ?? .pdf
-FileHandle.standardOutput.write(try JSONEncoder().encode(extractDocument(format: format)))
+let arguments = Array(CommandLine.arguments.dropFirst())
+restrictProcess(allowsFileWrites: arguments.first == recognizeCommand)
+if arguments.first == renderCommand {
+  let pageNumbers = (arguments.dropFirst().first ?? "").split(separator: ",").compactMap { Int($0) }
+  let bytes = (try? FileHandle.standardInput.readToEnd()) ?? Data()
+  exit(renderPDFPages(bytes, pageNumbers: pageNumbers) ? 0 : 1)
+} else if arguments.first == recognizeCommand {
+  FileHandle.standardOutput.write(try JSONEncoder().encode(recognizeRenderedPages()))
+} else {
+  let format = arguments.first.flatMap(DocumentFormat.init(rawValue:)) ?? .pdf
+  FileHandle.standardOutput.write(try JSONEncoder().encode(extractDocument(format: format)))
+}

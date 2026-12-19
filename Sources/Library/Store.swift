@@ -87,7 +87,7 @@ let switchedOnPacksKey = "subject_packs"
 
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 6
+  static let schemaVersion = 7
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -119,6 +119,7 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
+      if hasOutdatedSchema && version == 6 { try addPageRecognition() }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
     }
@@ -145,10 +146,12 @@ final class Store {
       """
       CREATE TABLE IF NOT EXISTS document_pages(
           source_id TEXT NOT NULL, page INTEGER NOT NULL, text_id INTEGER NOT NULL,
-          page_label TEXT NOT NULL DEFAULT '', PRIMARY KEY(source_id, page)) WITHOUT ROWID
+          page_label TEXT NOT NULL DEFAULT '', recognized INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(source_id, page)) WITHOUT ROWID
       """)
     try run(
       "CREATE INDEX IF NOT EXISTS document_pages_by_text ON document_pages(text_id, source_id)")
+    try createRecognitionQueue()
     try run(
       """
       CREATE TABLE IF NOT EXISTS subject_citations(
@@ -163,6 +166,29 @@ final class Store {
     try run("CREATE INDEX IF NOT EXISTS subject_citations_by_text ON subject_citations(text_id)")
     try createTextSearch()
     try run("PRAGMA user_version=\(Store.schemaVersion)")
+  }
+
+  /// PDF pages without usable text, waiting to be read from their image.
+  private func createRecognitionQueue() throws {
+    try run(
+      """
+      CREATE TABLE IF NOT EXISTS pages_to_recognize(
+          source_id TEXT NOT NULL, page INTEGER NOT NULL, page_label TEXT NOT NULL,
+          PRIMARY KEY(source_id, page)) WITHOUT ROWID
+      """)
+  }
+
+  /// Version 6 skipped scanned pages; their files are read again on the next check.
+  private func addPageRecognition() throws {
+    try transaction {
+      try run("ALTER TABLE document_pages ADD COLUMN recognized INTEGER NOT NULL DEFAULT 0")
+      try createRecognitionQueue()
+      try run(
+        "UPDATE documents SET file_identity='', sha256='' WHERE warning LIKE '% pages without text' OR warning=?",
+        [noTextWarning])
+      try run("PRAGMA user_version=\(Store.schemaVersion)")
+    }
+    hasOutdatedSchema = false
   }
 
   /// Rows share ids with page_texts. Folded columns are empty unless the text needs folding.
@@ -306,6 +332,7 @@ final class Store {
       try run("DROP TABLE text_search")
       try createTextSearch()
       try run("DELETE FROM document_pages")
+      try run("DELETE FROM pages_to_recognize")
       try run("DELETE FROM subject_citations")
       try run("DELETE FROM page_texts")
       try run("DELETE FROM documents")
@@ -334,23 +361,27 @@ final class Store {
       "SELECT DISTINCT text_id FROM document_pages WHERE source_id=?", [sourceID]
     ).map { $0[0] }
     try run("DELETE FROM document_pages WHERE source_id=?", [sourceID])
+    try run("DELETE FROM pages_to_recognize WHERE source_id=?", [sourceID])
     try run("DELETE FROM documents WHERE source_id=?", [sourceID])
-    for textID in textIDs {
-      try run(
-        """
-        UPDATE page_texts SET use_count=(SELECT count(*) FROM document_pages WHERE text_id=?1)
-        WHERE id=CAST(?1 AS INTEGER)
-        """, [textID])
-      let useCount = try run(
-        "SELECT use_count FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID]
-      ).first?.first
-      if useCount == "0" {
-        try run("DELETE FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID])
-        try run("DELETE FROM subject_citations WHERE text_id=CAST(? AS INTEGER)", [textID])
-        try run("DELETE FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID])
-      } else {
-        try refreshTitleKeywords(ofText: textID)
-      }
+    for textID in textIDs { try releaseText(textID) }
+  }
+
+  /// Caller holds a transaction and has removed a page that used this text.
+  func releaseText(_ textID: String) throws {
+    try run(
+      """
+      UPDATE page_texts SET use_count=(SELECT count(*) FROM document_pages WHERE text_id=?1)
+      WHERE id=CAST(?1 AS INTEGER)
+      """, [textID])
+    let useCount = try run(
+      "SELECT use_count FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID]
+    ).first?.first
+    if useCount == "0" {
+      try run("DELETE FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID])
+      try run("DELETE FROM subject_citations WHERE text_id=CAST(? AS INTEGER)", [textID])
+      try run("DELETE FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID])
+    } else {
+      try refreshTitleKeywords(ofText: textID)
     }
   }
 
@@ -372,7 +403,9 @@ final class Store {
   func coverage() throws -> JSONObject {
     let counts = try run(
       """
-      SELECT count(*), coalesce(sum(page_count>0),0), coalesce(sum(warning!=''),0),
+      SELECT count(*),
+          coalesce(sum(EXISTS(SELECT 1 FROM document_pages p WHERE p.source_id=documents.source_id)),0),
+          coalesce(sum(warning!=''),0),
           coalesce(sum(warning=?),0), coalesce(sum(warning IN (?,?,?)),0) FROM documents
       """, [notDownloadedWarning, kindleWarning, googleDocsWarning, pagesWarning])[0]
     return [
@@ -411,6 +444,30 @@ let unreadableFormatWarnings = [
   "mobi": kindleWarning, "azw": kindleWarning, "azw3": kindleWarning, "kfx": kindleWarning,
   "gdoc": googleDocsWarning, "pages": pagesWarning,
 ]
+
+let noTextWarning = "No text found · check scan"
+let awaitingRecognitionWarning = "Scanned pages not read yet"
+let renderCommand = "render"
+let recognizeCommand = "recognize"
+let maxPageImageSide = 3000
+let maxRecognizedPageCharacters = 20_000
+let maxPagesPerRecognition = 12
+
+func usefulCharacterCount(_ text: String) -> Int {
+  text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
+}
+
+struct RecognizedPage: Codable {
+  let page: Int
+  let text: String
+}
+
+/// Text read from page images by the reader's recognize command.
+struct Recognition: Codable {
+  var pages: [RecognizedPage] = []
+  var sha256 = ""
+  var warning = ""
+}
 
 let datalessFlag: UInt32 = 0x4000_0000
 let notDownloadedWarning = "Not downloaded to this Mac"
@@ -470,6 +527,7 @@ extension Extraction {
     embeddedAuthor = try values.decodeIfPresent(String.self, forKey: .embeddedAuthor) ?? ""
     warning = try values.decodeIfPresent(String.self, forKey: .warning) ?? ""
     sha256 = try values.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+    pagesToRecognize = try values.decodeIfPresent([Int].self, forKey: .pagesToRecognize) ?? []
   }
 }
 
@@ -480,4 +538,6 @@ struct Extraction: Codable {
   var embeddedAuthor = ""
   var warning = ""
   var sha256 = ""
+  /// Physical PDF pages without usable text, to be read from their image.
+  var pagesToRecognize: [Int] = []
 }

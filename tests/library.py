@@ -54,7 +54,8 @@ def test(home, use_desktop):
     assert scan("scan")=="0"
     info=invoke("search_library",query="soil")["coverage"]
     assert info["searchable_files"] == 3 and info["total_files"] == 7, info
-    assert info["unreadable_formats"]==1 and info["files_with_warnings"]==5, info
+    # A blank page is checked for scanned text, then no longer reported.
+    assert info["unreadable_formats"]==1 and info["files_with_warnings"]==4, info
     assert not search("covenant")
     hits=search("shepherd")
     assert len(hits)==2 and len(search("shepherd",folder="評論"))==1
