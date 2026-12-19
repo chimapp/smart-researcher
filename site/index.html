@@ -68,9 +68,7 @@ nav .button{padding:12px 16px}
 .kicker{color:var(--muted);margin-bottom:18px}
 h1{font:600 clamp(42px,5.4vw,72px)/1.04 var(--serif);letter-spacing:-.02em;margin:0 0 24px}
 html[data-lang="zh"] h1{letter-spacing:0;line-height:1.18}
-.lead{font-size:clamp(20px,1.7vw,23px);color:var(--ink-2);max-width:24em;margin-bottom:14px}
-.dedication{font-style:italic;color:var(--ink-2);margin-bottom:32px}
-html[data-lang="zh"] .lead{margin-bottom:32px}
+.lead{font-size:clamp(20px,1.7vw,23px);color:var(--ink-2);max-width:24em;margin-bottom:32px}
 .requirements{margin-top:16px;color:var(--muted);font:400 12px/1.6 var(--mono);letter-spacing:.06em}
 .hero-art{position:relative;width:min(440px,36vw);aspect-ratio:1;justify-self:center}
 .hero-logo{position:absolute;left:6%;top:0;width:80%;filter:drop-shadow(0 30px 30px rgba(20,28,43,.22))}
@@ -163,7 +161,7 @@ html:not(.js) .traveller{display:none}
   <div class="wrap">
     <a class="wordmark" href="#top">Smart Researcher</a>
     <div class="links">
-      <a href="#demo"><span class="en">The app</span><span class="zh">程式畫面</span></a>
+      <a href="#demo"><span class="en">The app</span><span class="zh">程式介紹</span></a>
       <a href="#guide"><span class="en">How to use</span><span class="zh">使用方法</span></a>
       <a href="#how"><span class="en">How it works</span><span class="zh">運作原理</span></a>
     </div>
@@ -181,7 +179,6 @@ html:not(.js) .traveller{display:none}
         <span class="zh">把你的<em class="ink">學術資料庫</em><span class="together">連接到 ChatGPT</span></span>
       </h1>
       <p class="lead"><span class="en">Ask about your books in ChatGPT. Every answer shows the page it came from.</span><span class="zh">在 ChatGPT 問你資料庫裡的書，每個答案都附上出處頁碼。</span></p>
-      <p class="dedication en">Made for my dear sister’s study and research.</p>
       <div class="actions">
         <a class="button primary" href="https://github.com/chimapp/smart-researcher/releases/latest/download/Smart-Researcher.dmg"><span class="en">Download for Mac</span><span class="zh">下載 Mac 版</span></a>
         <a class="button secondary" href="#guide"><span class="en">How to use</span><span class="zh">使用方法</span></a>
@@ -215,7 +212,7 @@ html:not(.js) .traveller{display:none}
 <section class="part alt" id="demo" data-offstage>
   <div class="wrap">
     <div class="headline-row">
-      <h2 class="reveal"><span class="number label">02</span><span class="en">The app</span><span class="zh">程式畫面</span></h2>
+      <h2 class="reveal"><span class="number label">02</span><span class="en">The app</span><span class="zh">程式介紹</span></h2>
     </div>
     <ol class="shots">
       <li class="reveal">
@@ -236,10 +233,10 @@ html:not(.js) .traveller{display:none}
       </li>
       <li class="reveal">
         <div><h3><span class="en">Check the original page</span><span class="zh">核對原文頁面</span></h3>
-          <p><span class="en">ChatGPT’s answers include a source code and page. Paste them here to see the original.</span><span class="zh">ChatGPT 的答案附有來源編號和頁碼，貼到這裡就能查看原文。</span></p></div>
+          <p><span class="en">Type a few words from ChatGPT’s answer to open the page they come from.</span><span class="zh">輸入 ChatGPT 答案中的幾個字，就能打開原文所在的頁面。</span></p></div>
         <div class="screen">
-          <img class="en" src="screens/check-en.png" width="760" height="380" alt="Check a Source tab showing page 42 of a fictional book" loading="lazy">
-          <img class="zh" src="screens/check-zh.png" width="760" height="380" alt="核對出處分頁，顯示虛構書籍第 42 頁" loading="lazy">
+          <img class="en" src="screens/check-en.png" width="760" height="530" alt="Check a Source tab finding two fictional books by a few words" loading="lazy">
+          <img class="zh" src="screens/check-zh.png" width="760" height="530" alt="核對出處分頁，用幾個字找到兩本虛構的書" loading="lazy">
         </div>
       </li>
     </ol>

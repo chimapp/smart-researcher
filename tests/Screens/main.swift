@@ -18,6 +18,11 @@ func render<Content: View>(_ view: Content, width: CGFloat, height: CGFloat, to 
 }
 
 @MainActor
+enum ShotSettings {
+  /// What the Check a Source field holds: a source code, or words to find.
+  static var checkQuery = "7F1EE0CFDA054F58"
+}
+
 func sampleHit(_ title: String, page: Int, text: String, format: String = "pdf", chapter: String = "") -> Hit {
   var hit = Hit(
     sourceID: "7F1EE0CFDA054F58", path: "Shelf/\(title).\(format)", title: title, page: page, text: text,
@@ -45,8 +50,8 @@ func run() async throws {
     let state = WindowState()
     state.section = section
     state.showsAdvancedOptions = advancedOptions
-    state.query = section == .checkSource ? "7F1EE0CFDA054F58" : ""
-    state.pageNumber = section == .checkSource ? "42" : ""
+    state.query = section == .checkSource ? ShotSettings.checkQuery : ""
+    state.pageNumber = section == .checkSource && ShotSettings.checkQuery.allSatisfy(\.isHexDigit) ? "42" : ""
     try render(
       MainWindow(model: model, useChinese: .constant(chinese), state: state, version: shownVersion), width: 760, height: height,
       to: output.appendingPathComponent(name + ".png"))
@@ -168,19 +173,24 @@ func renderSiteScreens(
   model.scanStatus = "ready"
   model.connectorCheck = .working
   model.lastToolRequest = morning
-  // A source code and page from ChatGPT's answer lead to exactly one passage.
+  // Researchers type a few words from ChatGPT's answer, so the shot shows a word search.
+  ShotSettings.checkQuery = "delta front"
   model.hits = [
     sampleHit(
       "A Fictional Study of River Deltas", page: 42,
       text:
         "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read."
-    )
+    ),
+    sampleHit(
+      "Coastal Landforms: An Invented Reader", page: 118,
+      text: "Where the delta front meets open water, fine silt settles in layers that record each flood season."
+    ),
   ]
   model.hasSearched = true
   for (suffix, chinese) in [("en", false), ("zh", true)] {
     try window("library-" + suffix, chinese, .library, 400, false)
     try window("connect-" + suffix, chinese, .connect, 790, false)
-    try window("check-" + suffix, chinese, .checkSource, 380, false)
+    try window("check-" + suffix, chinese, .checkSource, 530, false)
   }
 }
 
