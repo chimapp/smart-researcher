@@ -29,6 +29,19 @@ figure img{display:block;width:100%;max-width:25em;height:auto;border:1px solid 
 .drag span{display:flex;flex-direction:column;align-items:center;gap:.35em;font-size:.82em}
 .drag img{width:4.6em;border:0;background:none}
 .drag .folder{width:5.2em}.drag .arrow{width:4.5em}
+.sketch{max-width:25em;border:1px solid rgba(20,28,43,.2);background:#fff;color:#1D1D1F;font:.8em/1.4 -apple-system,"Helvetica Neue","PingFang TC",sans-serif}
+.dialog{max-width:16em;padding:1.2em 1.2em 1em;border-radius:14px;box-shadow:0 6px 18px rgba(20,28,43,.14)}
+.dialog b{display:block;margin-bottom:.35em}
+.buttons{display:flex;gap:.6em;margin-top:.9em}
+.sketch i{font-style:normal}
+.buttons i,.row i{flex:1;text-align:center;white-space:nowrap;padding:.35em .7em;border-radius:7px;background:#E8E8EA}
+.sketch .press{outline:2.5px solid #2C4A8F;outline-offset:2px;font-weight:600}
+.settings{max-width:36em;display:grid;grid-template-columns:11em 1fr;border-radius:10px;overflow:hidden}
+.sidebar{display:flex;flex-direction:column;gap:.15em;padding:.6em .4em;background:#F0F0F2;color:#555}
+.sidebar i{padding:.25em .55em;border-radius:6px}
+.sidebar .here{background:#2C4A8F;color:#fff}
+.pane{padding:.8em 1.1em}.pane b{display:block;margin-bottom:.5em}
+.row{display:flex;align-items:center;gap:1em;padding-right:.3em}.row i{flex:none}
 .prompt{display:block;border-left:2px solid #2C4A8F;padding-left:.8em;margin-top:.2em;font-style:italic}
 article[lang="zh-Hant"] .prompt{font-style:normal}
 @media print{body{background:white;font-size:10.5pt;print-color-adjust:exact;-webkit-print-color-adjust:exact}
@@ -46,12 +59,20 @@ article[lang="zh-Hant"] .prompt{font-style:normal}
 <section><h2>Install</h2><ol>
 <li>Install <b>ChatGPT for desktop</b> from chatgpt.com/download and sign in.</li>
 <li>Download Smart Researcher from chimapp.github.io/smart-researcher.</li>
-<li>Open <b>Smart-Researcher.dmg</b>, drag <b>Smart Researcher</b> onto <b>Applications</b>, then open it from <b>Applications</b>.
+<li>Open <b>Smart-Researcher.dmg</b>, drag <b>Smart Researcher</b> onto <b>Applications</b>.
 <figure class="drag"><span><img src="../site/icon.png" alt="">Smart Researcher</span><svg class="arrow" viewBox="0 0 90 24" aria-hidden="true"><path d="M4 12h62" stroke="#2C4A8F" stroke-width="3" stroke-dasharray="1 8" stroke-linecap="round"/><path d="M66 3l12 9-12 9" fill="none" stroke="#2C4A8F" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span><svg class="folder" viewBox="0 0 120 96" aria-hidden="true"><path d="M6 18a8 8 0 0 1 8-8h30l10 10h52a8 8 0 0 1 8 8v54a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8z" fill="#5C97D0"/><path d="M6 34a8 8 0 0 1 8-8h92a8 8 0 0 1 8 8v48a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8z" fill="#86BBE8"/></svg>Applications</span></figure></li>
-<li>macOS says it could not verify the app. Click <b>Done</b>.</li>
-<li>Open <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.
-<span class="hint">No button? Open Smart Researcher again, then look again.</span></li>
-<li>Click <b>Open Anyway</b> again and enter your Mac password.</li>
+</ol></section>
+
+<section><h2>Open it the first time</h2><ol>
+<li>Open <b>Smart Researcher</b> from <b>Applications</b>. macOS blocks it the first time. Click <b>Done</b>, not Move to Bin.
+<span class="hint">This happens because the app isn’t registered with Apple. You allow it once.</span>
+<figure class="sketch dialog" aria-hidden="true"><b>“Smart Researcher” Not Opened</b>Apple could not verify “Smart Researcher” is free of malware that may harm your Mac or compromise your privacy.<span class="buttons"><i class="press">Done</i><i>Move to Bin</i></span></figure></li>
+<li>Click the Apple menu at the top left, choose <b>System Settings</b>, then click <b>Privacy &amp; Security</b> in the sidebar.</li>
+<li>Scroll down to <b>Security</b>. Next to “Smart Researcher” was blocked, click <b>Open Anyway</b>.
+<span class="hint">No button? Open Smart Researcher again and click Done, then look again. The button stays for about an hour.</span>
+<figure class="sketch settings" aria-hidden="true"><span class="sidebar"><i>General</i><i>Appearance</i><i class="here">Privacy &amp; Security</i><i>Desktop &amp; Dock</i></span><span class="pane"><b>Security</b><span class="row"><span>“Smart Researcher” was blocked to protect your Mac.</span><i class="press">Open Anyway</i></span></span></figure></li>
+<li>A message asks once more. Click <b>Open Anyway</b>.</li>
+<li>Enter your Mac password, or use Touch ID. Smart Researcher opens. From now on it opens normally.</li>
 </ol></section>
 
 <section><h2>Choose your academic folder</h2><ol>
@@ -96,12 +117,20 @@ article[lang="zh-Hant"] .prompt{font-style:normal}
 <section><h2>安裝</h2><ol>
 <li>到 chatgpt.com/download 安裝 <b>ChatGPT for desktop</b> 並登入。</li>
 <li>到 chimapp.github.io/smart-researcher 下載 Smart Researcher。</li>
-<li>打開 <b>Smart-Researcher.dmg</b>，把 <b>Smart Researcher</b> 拖到 <b>應用程式</b>，再從 <b>應用程式</b> 開啟。
+<li>打開 <b>Smart-Researcher.dmg</b>，把 <b>Smart Researcher</b> 拖到 <b>應用程式</b>。
 <figure class="drag"><span><img src="../site/icon.png" alt="">Smart Researcher</span><svg class="arrow" viewBox="0 0 90 24" aria-hidden="true"><path d="M4 12h62" stroke="#2C4A8F" stroke-width="3" stroke-dasharray="1 8" stroke-linecap="round"/><path d="M66 3l12 9-12 9" fill="none" stroke="#2C4A8F" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span><svg class="folder" viewBox="0 0 120 96" aria-hidden="true"><path d="M6 18a8 8 0 0 1 8-8h30l10 10h52a8 8 0 0 1 8 8v54a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8z" fill="#5C97D0"/><path d="M6 34a8 8 0 0 1 8-8h92a8 8 0 0 1 8 8v48a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8z" fill="#86BBE8"/></svg>應用程式</span></figure></li>
-<li>macOS 會說無法驗證這個程式，按 <b>完成</b>。</li>
-<li>打開 <b>系統設定 → 隱私權與安全性</b>，往下捲動，按 <b>強制打開</b>。
-<span class="hint">看不到按鈕？先再開啟一次 Smart Researcher，然後再看。</span></li>
-<li>再按一次 <b>強制打開</b>，輸入 Mac 密碼。</li>
+</ol></section>
+
+<section><h2>第一次開啟</h2><ol>
+<li>在 <b>應用程式</b> 開啟 <b>Smart Researcher</b>。第一次開啟時 macOS 會阻擋它。按 <b>完成</b>，不要按「丟到垃圾桶」。
+<span class="hint">因為這個程式沒有向 Apple 登記。只需允許一次。</span>
+<figure class="sketch dialog" aria-hidden="true"><b>無法打開“Smart Researcher”</b>Apple 無法驗證“Smart Researcher”是否為惡意軟體。<span class="buttons"><i class="press">完成</i><i>丟到垃圾桶</i></span></figure></li>
+<li>按左上角的蘋果選單，選 <b>系統設定</b>，再按側邊欄的 <b>隱私權與安全性</b>。</li>
+<li>往下捲動到 <b>安全性</b>，在「已阻擋“Smart Researcher”」旁邊按 <b>強制打開</b>。
+<span class="hint">看不到按鈕？再開啟一次 Smart Researcher 並按完成，然後再看。按鈕約一小時內有效。</span>
+<figure class="sketch settings" aria-hidden="true"><span class="sidebar"><i>一般</i><i>外觀</i><i class="here">隱私權與安全性</i><i>桌面與 Dock</i></span><span class="pane"><b>安全性</b><span class="row"><span>已阻擋“Smart Researcher”以保護你的 Mac。</span><i class="press">強制打開</i></span></span></figure></li>
+<li>再次詢問時，按 <b>強制打開</b>。</li>
+<li>輸入 Mac 密碼，或使用 Touch ID。Smart Researcher 會打開，之後就能正常開啟。</li>
 </ol></section>
 
 <section><h2>選擇學術資料夾</h2><ol>

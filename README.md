@@ -32,7 +32,12 @@ Screens use fictional books. Every screen is also available in Traditional Chine
 
 Requires an Apple silicon Mac with macOS 14 or later and [ChatGPT for desktop](https://chatgpt.com/download/).
 
-[Download Smart-Researcher.dmg](https://github.com/chimapp/smart-researcher/releases/latest/download/Smart-Researcher.dmg) from the latest release, open it and drag **Smart Researcher** onto **Applications**. The app is free and not registered with Apple, so the first time macOS says it could not verify the app: click **Done**, then **System Settings → Privacy & Security → Open Anyway**. You only do this once.
+1. [Download Smart-Researcher.dmg](https://github.com/chimapp/smart-researcher/releases/latest/download/Smart-Researcher.dmg), open it and drag **Smart Researcher** onto **Applications**.
+2. Open Smart Researcher from **Applications**. macOS blocks it the first time, because the app isn't registered with Apple. Click **Done**.
+3. Open **System Settings → Privacy & Security**, scroll down to **Security** and click **Open Anyway**.
+4. Click **Open Anyway** again and enter your Mac password.
+
+You only do this once. The [guide](https://chimapp.github.io/smart-researcher/getting-started.pdf) shows each screen.
 
 ## Using Smart Researcher
 
