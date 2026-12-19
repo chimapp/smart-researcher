@@ -1,0 +1,587 @@
+import OSLog
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum BundledHelpers {
+  static func url(named name: String) -> URL {
+    Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(name)")
+  }
+}
+
+final class ScanCancellation: @unchecked Sendable {
+  private let lock = NSLock()
+  private var requested = false
+  func cancel() { lock.withLock { requested = true } }
+  var isCancelled: Bool { lock.withLock { requested } }
+}
+
+enum BackgroundActivity {
+  case checkingIndex, preparingFolder, forgettingLibrary, repairingIndex
+}
+
+struct SubjectPackSwitch: Identifiable {
+  let packID: String
+  let seconds: TimeInterval
+  var id: String { packID }
+}
+
+enum ScanTrigger { case automatic, user }
+
+enum ConnectorCheck: Equatable {
+  case checking
+  case working
+  case failed
+}
+
+/// Starts the bundled connector the way ChatGPT does and waits for its tool list.
+nonisolated func checkConnector(at helper: URL, timeout: TimeInterval = 10) throws {
+  // A connector that exits early must not take the app down with it.
+  signal(SIGPIPE, SIG_IGN)
+  let process = Process()
+  process.executableURL = helper
+  let input = Pipe()
+  let output = Pipe()
+  process.standardInput = input
+  process.standardOutput = output
+  process.standardError = FileHandle.nullDevice
+  do { try process.run() } catch {
+    throw LibraryError(.connectorNotResponding, detail: "launch failed: \(error)")
+  }
+  defer { if process.isRunning { process.terminate() } }
+  let requests = [
+    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"connection-test","version":"1"}}}"#,
+    #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+  ]
+  try? input.fileHandleForWriting.write(contentsOf: Data((requests.joined(separator: "\n") + "\n").utf8))
+  try? input.fileHandleForWriting.close()
+  let finished = DispatchSemaphore(value: 0)
+  let received = LockedData()
+  DispatchQueue.global().async {
+    received.set(output.fileHandleForReading.readDataToEndOfFile())
+    finished.signal()
+  }
+  if finished.wait(timeout: .now() + timeout) == .timedOut {
+    process.terminate()
+    throw LibraryError(.connectorNotResponding, detail: "no reply within \(Int(timeout)) s")
+  }
+  let toolNames = String(decoding: received.value, as: UTF8.self).split(separator: "\n").lazy
+    .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? JSONObject }
+    .first { $0["id"] as? Int == 2 }
+    .flatMap { ($0["result"] as? JSONObject)?["tools"] as? [JSONObject] }?
+    .compactMap { $0["name"] as? String } ?? []
+  guard toolNames.contains("search_library") else {
+    throw LibraryError(.connectorNotResponding, detail: "tools/list returned \(toolNames)")
+  }
+}
+
+private final class LockedData: @unchecked Sendable {
+  private let lock = NSLock()
+  private var data = Data()
+  var value: Data { lock.withLock { data } }
+  func set(_ newValue: Data) { lock.withLock { data = newValue } }
+}
+
+struct ReadingEstimate: Identifiable {
+  let id = UUID()
+  let count: Int
+  let seconds: TimeInterval
+}
+
+struct CheckOutcome: Equatable {
+  let added: Int
+  let changed: Int
+  let removed: Int
+  var foundNothing: Bool { added == 0 && changed == 0 && removed == 0 }
+}
+
+private enum ScanEnd {
+  case finished(ScanProgress)
+  case needsApproval(ScanProgress)
+  case cancelled
+  case failed(LibraryError?)
+}
+
+/// Measured on an M1 with three-thousand-character pages, with a margin.
+private let secondsToFindReferencesPerPage: TimeInterval = 0.0005
+
+/// Rough cost of PDFKit extraction on an M1, corrected by what this Mac actually measures.
+func estimatedReadingSeconds(count: Int, bytes: Int64, speedFactor: Double) -> TimeInterval {
+  (Double(count) * 0.1 + Double(bytes) / 1_048_576 * 0.05) * speedFactor
+}
+
+private let pauseDuration: TimeInterval = 600
+private let errorLog = Logger(subsystem: "local.smartresearcher.pilot", category: "errors")
+private let speedFactorKey = "readingSpeedFactor"
+private let outcomeDisplaySeconds: UInt64 = 20
+private let connectedKey = "chatGPTHasSearched"
+/// Recent ChatGPT desktop builds use the Codex identifier.
+private let chatGPTBundleIDs = ["com.openai.chat", "com.openai.codex"]
+
+@MainActor
+final class LibraryModel: ObservableObject {
+  @Published var folderPath = ""
+  @Published var totalFiles = 0
+  @Published var searchableFiles = 0
+  @Published var fileWarnings: [FileWarning] = []
+  @Published var lastScan: Date?
+  @Published var scanStatus = ""
+  @Published var isScanning = false
+  @Published var progress = ScanProgress()
+  @Published var readingStartedAt: Date?
+  @Published var activity: BackgroundActivity?
+  @Published var indexBytes: Int64 = 0
+  @Published var pausedUntil: Date?
+  @Published var showsCheckProgress = false
+  @Published var checkOutcome: CheckOutcome?
+  @Published var pendingReading: ReadingEstimate?
+  @Published var readingToConfirm: ReadingEstimate?
+  @Published var fullRereadToConfirm: ReadingEstimate?
+  @Published var subjectPackToConfirm: SubjectPackSwitch?
+  @Published var switchedOnPacks: Set<String> = []
+  @Published var switchingPack: String?
+  /// Set only when a switch is still running after a second, so quick switches show no spinner.
+  @Published var isSwitchingPackSlowly = false
+  private var savedPageCount = 0
+  /// Work estimated above this many seconds waits for the user's consent.
+  var longWorkThreshold: TimeInterval = 60
+  @Published var hasConnectedChatGPT = UserDefaults.standard.bool(forKey: connectedKey)
+  @Published var problem: LibraryError?
+  @Published var lastToolRequest: Date?
+  @Published var connectorCheck: ConnectorCheck?
+  @Published var hits: [Hit] = []
+  @Published var hasSearched = false
+  @Published var preview: Preview?
+  private var activeScan: ScanCancellation?
+  private var nextScan = Date.distantPast
+  private var readingApproved = false
+  private var latestRequest = UUID()
+  private let reader: URL
+  var hasFolder: Bool { !folderPath.isEmpty }
+  var hasFilesNotDownloaded: Bool {
+    scanStatus == notDownloadedStatus || fileWarnings.contains { $0.message == notDownloadedWarning }
+  }
+  var isBusy: Bool { activity != nil || isScanning || switchingPack != nil }
+
+  /// Nil until enough files have been read to estimate the rest.
+  var secondsRemaining: TimeInterval? {
+    guard let readingStartedAt, progress.parsed >= 3, progress.needsReading > progress.parsed else {
+      return nil
+    }
+    let elapsed = Date().timeIntervalSince(readingStartedAt)
+    guard elapsed > 5 else { return nil }
+    return elapsed / Double(progress.parsed) * Double(progress.needsReading - progress.parsed)
+  }
+
+  init(reader: URL = BundledHelpers.url(named: "PDFReader"), refreshesAutomatically: Bool = true) {
+    self.reader = reader
+    if refreshesAutomatically {
+      _ = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        Task { @MainActor in self?.refreshStatus() }
+      }
+    }
+    runInBackground(.checkingIndex) { _ = try Store.openRepairingIfNeeded() }
+  }
+
+  /// Index work can take seconds on a large library, so it never blocks the window.
+  private func runInBackground(
+    _ kind: BackgroundActivity, retryFailed: Bool = false, trigger: ScanTrigger = .automatic,
+    _ work: @escaping @Sendable () throws -> Void
+  ) {
+    guard !isBusy else { return }
+    clearResults()
+    activity = kind
+    Task {
+      let failure = await Task.detached(priority: .userInitiated) { () -> LibraryError? in
+        do {
+          try work()
+          return nil
+        } catch { return LibraryError.wrapping(error) }
+      }.value
+      do { try reloadSummary() } catch { report(error) }
+      if let failure { report(failure) }
+      if kind == .preparingFolder || kind == .forgettingLibrary { lastToolRequest = nil }
+      activity = nil
+      if failure == nil && hasFolder { scan(retryFailed: retryFailed, trigger: trigger) }
+    }
+  }
+
+  var speedFactor: Double {
+    let stored = UserDefaults.standard.double(forKey: speedFactorKey)
+    return stored > 0 ? stored : 1
+  }
+
+  func estimate(count: Int, bytes: Int64) -> ReadingEstimate {
+    ReadingEstimate(
+      count: count, seconds: estimatedReadingSeconds(count: count, bytes: bytes, speedFactor: speedFactor))
+  }
+
+  private func learnSpeed(from progress: ScanProgress, elapsed: TimeInterval) {
+    guard progress.parsed >= 5, elapsed >= 5, progress.needsReading > 0 else { return }
+    let share = Double(progress.parsed) / Double(progress.needsReading)
+    let expected = estimatedReadingSeconds(
+      count: progress.parsed, bytes: Int64(Double(progress.bytesToRead) * share), speedFactor: 1)
+    guard expected > 0 else { return }
+    let measured = min(max(elapsed / expected, 0.25), 8)
+    UserDefaults.standard.set((speedFactor + measured) / 2, forKey: speedFactorKey)
+  }
+
+  /// Measures off the main thread, then asks before discarding the index.
+  func requestFullReread() {
+    guard hasFolder, !isBusy else { return }
+    let folder = URL(fileURLWithPath: folderPath)
+    Task {
+      let measured = await Task.detached { measureDocuments(in: folder) }.value
+      fullRereadToConfirm = estimate(count: measured.count, bytes: measured.bytes)
+    }
+  }
+
+  /// The window shows plain wording and the code; the detail goes only to the private log.
+  func report(_ error: Error) {
+    let failure = LibraryError.wrapping(error)
+    errorLog.error(
+      "\(failure.code.rawValue, privacy: .public) \(failure.message, privacy: .public) \(failure.detail, privacy: .private)")
+    problem = failure
+  }
+
+  func testConnector() {
+    guard connectorCheck != .checking else { return }
+    connectorCheck = .checking
+    problem = nil
+    let helper = BundledHelpers.url(named: "smart-researcher")
+    Task {
+      let failure = await Task.detached { () -> LibraryError? in
+        do {
+          try checkConnector(at: helper)
+          return nil
+        } catch { return LibraryError.wrapping(error) }
+      }.value
+      if let failure { report(failure) }
+      connectorCheck = failure == nil ? .working : .failed
+    }
+  }
+
+  /// Deletes the index and saved folder choice. The researcher's files are never touched.
+  func removeAllData() async -> Bool {
+    guard !isBusy else { return false }
+    activity = .forgettingLibrary
+    defer { activity = nil }
+    let failure = await Task.detached { () -> LibraryError? in
+      guard FileManager.default.fileExists(atPath: Storage.folder.path) else { return nil }
+      guard let lock = IndexLock(waitingUpTo: 10) else { return LibraryError(.indexBusy) }
+      return withExtendedLifetime(lock) {
+        do {
+          try FileManager.default.removeItem(at: Storage.folder)
+          return nil
+        } catch { return LibraryError(.cannotRemoveData, detail: String(describing: error)) }
+      }
+    }.value
+    if let failure {
+      report(failure)
+      return false
+    }
+    folderPath = ""
+    totalFiles = 0
+    searchableFiles = 0
+    fileWarnings = []
+    lastScan = nil
+    lastToolRequest = nil
+    hasConnectedChatGPT = false
+    connectorCheck = nil
+    return true
+  }
+
+  func repairIndex() {
+    readingApproved = true
+    runInBackground(.repairingIndex, retryFailed: true, trigger: .user) { _ = try Store.rebuildIndex() }
+  }
+
+  /// Re-reads only the saved text, so it asks first only for a very large library.
+  func requestSubjectPack(_ packID: String, on switchingOn: Bool) {
+    let seconds = Double(savedPageCount) * secondsToFindReferencesPerPage
+    if switchingOn && seconds > longWorkThreshold {
+      subjectPackToConfirm = SubjectPackSwitch(packID: packID, seconds: seconds)
+    } else {
+      switchSubjectPack(packID, on: switchingOn)
+    }
+  }
+
+  /// The switch moves at once; the index catches up in the background.
+  func switchSubjectPack(_ packID: String, on switchingOn: Bool) {
+    guard !isBusy else { return }
+    let previous = switchedOnPacks
+    if switchingOn { switchedOnPacks.insert(packID) } else { switchedOnPacks.remove(packID) }
+    switchingPack = packID
+    Task {
+      try? await Task.sleep(nanoseconds: 1_000_000_000)
+      if switchingPack == packID { isSwitchingPackSlowly = true }
+    }
+    Task {
+      let failure = await Task.detached(priority: .userInitiated) { () -> LibraryError? in
+        do {
+          try Store(writable: true).switchSubjectPack(packID, on: switchingOn)
+          return nil
+        } catch { return LibraryError.wrapping(error) }
+      }.value
+      switchingPack = nil
+      isSwitchingPackSlowly = false
+      if let failure {
+        switchedOnPacks = previous
+        report(failure)
+      }
+    }
+  }
+
+  func startPendingReading() {
+    readingApproved = true
+    pendingReading = nil
+    scan(trigger: .user)
+  }
+
+  func reloadSummary() throws {
+    let store = try Store(writable: true)
+    folderPath = try store.value(for: "root")
+    let coverage = try store.coverage()
+    totalFiles = coverage["total_files"] as? Int ?? 0
+    searchableFiles = coverage["searchable_files"] as? Int ?? 0
+    fileWarnings = try store.run(
+      "SELECT path, warning FROM documents WHERE warning!='' ORDER BY path"
+    ).map { FileWarning(path: $0[0], message: $0[1]) }
+    lastScan = ISO8601DateFormatter().date(from: try store.value(for: "lastScan"))
+    scanStatus = try store.scanStatus()
+    switchedOnPacks = Set(try store.enabledSubjectPacks().filter { !$0.isAlwaysOn }.map(\.id))
+    savedPageCount = try store.savedPageCount()
+    indexBytes = ["", "-wal"].reduce(0) { total, suffix in
+      let file = Storage.indexFile.path + suffix
+      let attributes = try? FileManager.default.attributesOfItem(atPath: file)
+      return total + ((attributes?[.size] as? Int64) ?? 0)
+    }
+  }
+
+  func refreshStatus() {
+    let lookup = try? Storage.lastLookupFile.resourceValues(forKeys: [.contentModificationDateKey])
+      .contentModificationDate
+    if lastToolRequest != lookup { lastToolRequest = lookup }
+    if lookup != nil && !hasConnectedChatGPT {
+      hasConnectedChatGPT = true
+      UserDefaults.standard.set(true, forKey: connectedKey)
+    }
+    if hasFolder && !isBusy && Date() >= nextScan { scan() }
+  }
+
+  /// Nil forgets the library.
+  func chooseFolder(_ folder: URL?) {
+    readingApproved = folder != nil
+    pendingReading = nil
+    checkOutcome = nil
+    runInBackground(folder == nil ? .forgettingLibrary : .preparingFolder, trigger: .user) {
+      try Store(writable: true).chooseFolder(folder)
+    }
+  }
+
+  private func clearResults() {
+    problem = nil
+    hits = []
+    hasSearched = false
+    preview = nil
+    latestRequest = UUID()
+  }
+
+  func pauseScan() { activeScan?.cancel() }
+
+  func continueReading() {
+    readingApproved = true
+    scan(trigger: .user)
+  }
+
+  func scan(retryFailed: Bool = false, trigger: ScanTrigger = .automatic) {
+    guard !isBusy, hasFolder else { return }
+    let cancellation = ScanCancellation()
+    activeScan = cancellation
+    progress = ScanProgress()
+    readingStartedAt = nil
+    pausedUntil = nil
+    isScanning = true
+    showsCheckProgress = trigger == .user
+    if trigger == .user { checkOutcome = nil }
+    problem = nil
+    let reader = reader
+    let approved = readingApproved
+    let threshold = longWorkThreshold
+    let factor = speedFactor
+    let startedAt = Date()
+    Task {
+      let end = await Task.detached(priority: .utility) { () -> ScanEnd in
+        do {
+          let final = try Store(writable: true).scan(
+            reader: reader, retryFailed: retryFailed, isCancelled: { cancellation.isCancelled },
+            approveReading: { found in
+              approved
+                || estimatedReadingSeconds(count: found.needsReading, bytes: found.bytesToRead, speedFactor: factor)
+                  <= threshold
+            }
+          ) { update in
+            Task { @MainActor in
+              guard self.activeScan === cancellation else { return }
+              if !update.isFindingFiles && update.needsReading > 0 && self.readingStartedAt == nil {
+                self.readingStartedAt = Date()
+              }
+              self.progress = update
+            }
+          }
+          return .finished(final)
+        } catch let waiting as ReadingNeedsApproval {
+          return .needsApproval(waiting.progress)
+        } catch is CancellationError {
+          return .cancelled
+        } catch is ScanAlreadyRunning {
+          return .failed(nil)
+        } catch {
+          return .failed(LibraryError.wrapping(error))
+        }
+      }.value
+      // A check that finishes instantly still shows its spinner long enough to be noticed.
+      let minimumVisible = 0.8 - Date().timeIntervalSince(startedAt)
+      if trigger == .user && minimumVisible > 0 {
+        try? await Task.sleep(nanoseconds: UInt64(minimumVisible * 1_000_000_000))
+      }
+      switch end {
+      case .finished(let final):
+        if let readingStartedAt { learnSpeed(from: final, elapsed: Date().timeIntervalSince(readingStartedAt)) }
+        readingApproved = false
+        pendingReading = nil
+        if trigger == .user || final.needsReading > 0 { showOutcome(of: final) }
+      case .needsApproval(let found):
+        let waiting = estimate(count: found.needsReading, bytes: found.bytesToRead)
+        pendingReading = waiting
+        if trigger == .user { readingToConfirm = waiting }
+      case .cancelled, .failed:
+        break
+      }
+      isScanning = false
+      showsCheckProgress = false
+      activeScan = nil
+      nextScan = Date().addingTimeInterval(cancellation.isCancelled ? pauseDuration : 60)
+      if cancellation.isCancelled { pausedUntil = nextScan }
+      do {
+        try reloadSummary()
+        if case .failed(let failure?) = end { report(failure) }
+      } catch { report(error) }
+    }
+  }
+
+  private func showOutcome(of final: ScanProgress) {
+    let outcome = CheckOutcome(added: final.added, changed: final.changed, removed: final.removed)
+    checkOutcome = outcome
+    Task {
+      try? await Task.sleep(nanoseconds: outcomeDisplaySeconds * 1_000_000_000)
+      if checkOutcome == outcome { checkOutcome = nil }
+    }
+  }
+
+  func find(_ query: String, page: Int) {
+    let request = UUID()
+    latestRequest = request
+    hasSearched = false
+    hits = []
+    problem = nil
+    Task {
+      do {
+        let results = try await Task.detached {
+          let store = try Store()
+          if query.count == 16 && query.allSatisfy(\.isHexDigit) {
+            return [try store.page(query, page)]
+          }
+          return try store.search(query).hits
+        }.value
+        guard latestRequest == request else { return }
+        hits = results
+        hasSearched = true
+      } catch {
+        if latestRequest == request { report(error) }
+      }
+    }
+  }
+
+  func showPreview(_ hit: Hit) {
+    do {
+      let (current, file) = try originalFile(for: hit)
+      guard current.format.hasFixedPages else {
+        preview = Preview(hit: current, document: nil)
+        return
+      }
+      guard let document = PDFDocument(url: file), document.pageCount >= hit.page else {
+        throw LibraryError(.cannotOpenFile, detail: "PDFKit could not open the page")
+      }
+      preview = Preview(hit: current, document: document)
+    } catch { report(error) }
+  }
+
+  /// Resolves only the cited, unchanged revision. Never takes a path from ChatGPT.
+  func originalFile(for hit: Hit) throws -> (Hit, URL) {
+    let store = try Store()
+    let current = try store.page(hit.sourceID, hit.page)
+    let file = try verifiedFile(
+      in: store.selectedFolder(), relativePath: current.path, expectedIdentity: current.fileIdentity)
+    return (current, file)
+  }
+
+  func openInDefaultViewer(_ hit: Hit) {
+    do {
+      let (_, file) = try originalFile(for: hit)
+      guard NSWorkspace.shared.open(file) else {
+        throw LibraryError(.cannotOpenFile, detail: "NSWorkspace refused to open the file")
+      }
+    } catch { report(error) }
+  }
+
+  func revealFolder() {
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folderPath)])
+  }
+
+  static var chatGPTApplication: URL? {
+    chatGPTBundleIDs.lazy.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
+  }
+
+  static func openChatGPT() {
+    guard let application = chatGPTApplication else { return }
+    NSWorkspace.shared.openApplication(at: application, configuration: NSWorkspace.OpenConfiguration())
+  }
+
+  static func defaultViewerName(for format: DocumentFormat) -> String? {
+    guard let type = UTType(filenameExtension: format.rawValue),
+      let app = NSWorkspace.shared.urlForApplication(toOpen: type)
+    else { return nil }
+    return FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+  }
+}
+
+struct FileWarning: Hashable {
+  let path: String
+  let message: String
+}
+
+/// A PDF page is shown as rendered; other formats have no pages, so their section text is shown.
+struct Preview: Identifiable {
+  let hit: Hit
+  let document: PDFDocument?
+  var id: String { hit.id }
+}
+
+struct PDFPageView: NSViewRepresentable {
+  let preview: Preview
+
+  func makeNSView(context: Context) -> PDFView {
+    let view = PDFView()
+    view.displayMode = .singlePageContinuous
+    view.autoScales = true
+    view.document = preview.document
+    if let page = preview.document?.page(at: preview.hit.page - 1) {
+      DispatchQueue.main.async { view.go(to: page) }
+    }
+    return view
+  }
+
+  func updateNSView(_ view: PDFView, context: Context) {}
+}

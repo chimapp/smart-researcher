@@ -1,0 +1,483 @@
+import Foundation
+import SQLite3
+
+typealias JSONObject = [String: Any]
+
+struct ScanAlreadyRunning: Error {}
+
+enum Storage {
+  static let folder: URL = {
+    if let testHome = ProcessInfo.processInfo.environment["SR_TEST_HOME"], testHome.hasPrefix("/") {
+      return URL(fileURLWithPath: testHome, isDirectory: true)
+    }
+    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("Smart Researcher", isDirectory: true)
+  }()
+  static let indexFile = folder.appendingPathComponent("library.sqlite")
+  static let lastLookupFile = folder.appendingPathComponent("last-lookup")
+  static let savedFolderFile = folder.appendingPathComponent("settings.json")
+  static let lockFile = folder.appendingPathComponent("index.lock")
+
+  static func createPrivateFolder() throws {
+    try FileManager.default.createDirectory(
+      at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    // The folder may predate this version with wider permissions.
+    guard chmod(folder.path, 0o700) == 0 else {
+      throw LibraryError(.cannotProtectData, detail: "chmod errno \(errno)")
+    }
+  }
+
+  static func restrictFilePermissions() {
+    for name in [
+      "library.sqlite", "library.sqlite-wal", "library.sqlite-shm", "settings.json", "index.lock",
+      "last-lookup",
+    ] {
+      chmod(folder.appendingPathComponent(name).path, 0o600)
+    }
+  }
+}
+
+struct SavedFolder: Codable {
+  var path: String
+  var identity: String
+
+  static func load() -> SavedFolder? {
+    guard let data = try? Data(contentsOf: Storage.savedFolderFile) else { return nil }
+    return try? JSONDecoder().decode(SavedFolder.self, from: data)
+  }
+
+  func save() throws {
+    try JSONEncoder().encode(self).write(to: Storage.savedFolderFile, options: [.atomic])
+    Storage.restrictFilePermissions()
+  }
+
+  static func clear() {
+    try? FileManager.default.removeItem(at: Storage.savedFolderFile)
+  }
+}
+
+/// Single index writer across processes. Closing the descriptor releases the lock.
+final class IndexLock {
+  private let descriptor: Int32
+
+  init?(waitingUpTo seconds: Double) {
+    descriptor = open(Storage.lockFile.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    guard descriptor >= 0 else { return nil }
+    let deadline = Date().addingTimeInterval(seconds)
+    while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+      guard Date() < deadline else {
+        close(descriptor)
+        return nil
+      }
+      usleep(50_000)
+    }
+  }
+  deinit { close(descriptor) }
+
+  static var isHeld: Bool {
+    let probe = open(Storage.lockFile.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+    guard probe >= 0 else { return false }
+    defer { close(probe) }
+    return flock(probe, LOCK_SH | LOCK_NB) != 0
+  }
+}
+
+/// Comma-separated optional subject packs that are switched on.
+let switchedOnPacksKey = "subject_packs"
+
+final class Store {
+  typealias Row = [String]
+  static let schemaVersion = 6
+
+  private let connection: OpaquePointer
+  private(set) var hasOutdatedSchema = false
+  private(set) var lastInsertedRowID: Int64 = 0
+
+  private var lastError: LibraryError {
+    LibraryError(
+      .databaseFailed, detail: "SQLite: " + String(cString: sqlite3_errmsg(connection)),
+      sqliteCode: sqlite3_errcode(connection))
+  }
+
+  init(writable: Bool = false) throws {
+    if writable { try Storage.createPrivateFolder() }
+    var opened: OpaquePointer?
+    let flags = writable ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READONLY
+    guard sqlite3_open_v2(Storage.indexFile.path, &opened, flags, nil) == SQLITE_OK, let opened
+    else {
+      sqlite3_close(opened)
+      throw LibraryError(.cannotOpenIndex)
+    }
+    connection = opened
+    sqlite3_busy_timeout(connection, 3000)
+    let version = Int(try run("PRAGMA user_version").first?.first ?? "") ?? 0
+    let tableCount = try run("SELECT count(*) FROM sqlite_master").first?.first ?? "0"
+    hasOutdatedSchema = version != Store.schemaVersion && tableCount != "0"
+    if !writable && hasOutdatedSchema {
+      throw LibraryError(.updateUnfinished)
+    }
+    if writable {
+      try run("PRAGMA journal_mode=WAL")
+      try run("PRAGMA secure_delete=ON")
+      if !hasOutdatedSchema { try createSchema() }
+      Storage.restrictFilePermissions()
+    }
+  }
+  deinit { sqlite3_close(connection) }
+
+  private func createSchema() throws {
+    try run("CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    try run(
+      """
+      CREATE TABLE IF NOT EXISTS documents(
+          source_id TEXT UNIQUE NOT NULL, path TEXT PRIMARY KEY, file_identity TEXT NOT NULL,
+          title TEXT NOT NULL, page_count INTEGER NOT NULL, warning TEXT NOT NULL,
+          sha256 TEXT NOT NULL, title_keywords TEXT NOT NULL, author TEXT NOT NULL,
+          attribution TEXT NOT NULL)
+      """)
+    try run("CREATE INDEX IF NOT EXISTS documents_by_sha256 ON documents(sha256)")
+    try run(
+      """
+      CREATE TABLE IF NOT EXISTS page_texts(
+          id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, use_count INTEGER NOT NULL)
+      """)
+    try run(
+      """
+      CREATE TABLE IF NOT EXISTS document_pages(
+          source_id TEXT NOT NULL, page INTEGER NOT NULL, text_id INTEGER NOT NULL,
+          page_label TEXT NOT NULL DEFAULT '', PRIMARY KEY(source_id, page)) WITHOUT ROWID
+      """)
+    try run(
+      "CREATE INDEX IF NOT EXISTS document_pages_by_text ON document_pages(text_id, source_id)")
+    try run(
+      """
+      CREATE TABLE IF NOT EXISTS subject_citations(
+          text_id INTEGER NOT NULL, pack TEXT NOT NULL, work TEXT NOT NULL,
+          first_position INTEGER NOT NULL, last_position INTEGER NOT NULL, cited_as TEXT NOT NULL)
+      """)
+    try run(
+      """
+      CREATE INDEX IF NOT EXISTS subject_citations_by_position
+      ON subject_citations(pack, work, first_position, last_position)
+      """)
+    try run("CREATE INDEX IF NOT EXISTS subject_citations_by_text ON subject_citations(text_id)")
+    try createTextSearch()
+    try run("PRAGMA user_version=\(Store.schemaVersion)")
+  }
+
+  /// Rows share ids with page_texts. Folded columns are empty unless the text needs folding.
+  private func createTextSearch() throws {
+    try run(
+      """
+      CREATE VIRTUAL TABLE IF NOT EXISTS text_search USING fts5(
+          body, title_keywords, folded_body, folded_title,
+          tokenize='unicode61 remove_diacritics 2')
+      """)
+  }
+
+  static func openRepairingIfNeeded() throws -> Store {
+    do {
+      let store = try Store(writable: true)
+      guard try store.run("PRAGMA quick_check").first?.first == "ok" else {
+        throw LibraryError(.databaseFailed, detail: "quick_check failed", sqliteCode: SQLITE_CORRUPT)
+      }
+      // Pilot 0.2 kept the folder only inside the index.
+      let folder = try store.value(for: "root")
+      if SavedFolder.load() == nil, !folder.isEmpty {
+        try SavedFolder(path: folder, identity: try store.value(for: "identity")).save()
+      }
+      return store.hasOutdatedSchema ? try rebuildIndex() : store
+    } catch let error as LibraryError where error.isCorruptIndex {
+      return try rebuildIndex()
+    }
+  }
+
+  static func rebuildIndex() throws -> Store {
+    try Storage.createPrivateFolder()
+    guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
+    return try withExtendedLifetime(lock) {
+      let switchedOnPacks = (try? Store(writable: true))?.switchedOnPacksToKeep() ?? ""
+      for suffix in ["", "-wal", "-shm"] {
+        try? FileManager.default.removeItem(atPath: Storage.indexFile.path + suffix)
+      }
+      let store = try Store(writable: true)
+      try store.keepSwitchedOnPacks(switchedOnPacks)
+      if let saved = SavedFolder.load() {
+        let folder = URL(fileURLWithPath: saved.path, isDirectory: true)
+        let unchanged = fileIdentity(folder, isDirectory: true) == saved.identity
+        try store.replaceIndex(with: unchanged ? folder : nil)
+      }
+      return store
+    }
+  }
+
+  @discardableResult
+  func run(_ sql: String, _ parameters: [String] = []) throws -> [Row] {
+    var prepared: OpaquePointer?
+    guard sqlite3_prepare_v2(connection, sql, -1, &prepared, nil) == SQLITE_OK,
+      let statement = prepared
+    else { throw lastError }
+    defer { sqlite3_finalize(statement) }
+    for (position, value) in parameters.enumerated() {
+      let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+      guard sqlite3_bind_text(statement, Int32(position + 1), value, -1, transient) == SQLITE_OK
+      else { throw lastError }
+    }
+    var rows = [Row]()
+    defer { lastInsertedRowID = sqlite3_last_insert_rowid(connection) }
+    while true {
+      switch sqlite3_step(statement) {
+      case SQLITE_DONE: return rows
+      case SQLITE_ROW:
+        rows.append(
+          (0..<sqlite3_column_count(statement)).map {
+            sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
+          })
+      default: throw lastError
+      }
+    }
+  }
+
+  func transaction(_ body: () throws -> Void) throws {
+    try run("BEGIN IMMEDIATE")
+    do {
+      try body()
+      try run("COMMIT")
+    } catch {
+      _ = try? run("ROLLBACK")
+      throw error
+    }
+  }
+
+  func value(for key: String) throws -> String {
+    try run("SELECT value FROM state WHERE key=?", [key]).first?.first ?? ""
+  }
+
+  func setValue(_ value: String, for key: String) throws {
+    try run("INSERT OR REPLACE INTO state VALUES(?,?)", [key, value])
+  }
+
+  /// Switched-on packs outlive a rebuild. An index from before packs existed keeps Bible search
+  /// on when it holds Scripture citations, so an upgrade changes nothing for its researcher.
+  func switchedOnPacksToKeep() -> String {
+    if let saved = try? run("SELECT value FROM state WHERE key=?", [switchedOnPacksKey]).first?.first {
+      return saved
+    }
+    let legacyCitation = try? run("SELECT 1 FROM scripture_citations LIMIT 1").first
+    return legacyCitation == nil ? "" : "bible"
+  }
+
+  func keepSwitchedOnPacks(_ packIDs: String) throws {
+    if !packIDs.isEmpty { try setValue(packIDs, for: switchedOnPacksKey) }
+  }
+
+  func selectedFolder() throws -> URL {
+    let path = try value(for: "root")
+    guard !path.isEmpty else { throw LibraryError(.noFolder) }
+    let folder = URL(fileURLWithPath: path, isDirectory: true)
+    guard let identity = fileIdentity(folder, isDirectory: true),
+      identity == (try value(for: "identity"))
+    else {
+      throw LibraryError(.folderUnavailable)
+    }
+    return folder
+  }
+
+  func chooseFolder(_ folder: URL?) throws {
+    try Storage.createPrivateFolder()
+    guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
+    try withExtendedLifetime(lock) { try replaceIndex(with: folder) }
+  }
+
+  /// Caller holds the index lock.
+  private func replaceIndex(with folder: URL?) throws {
+    let resolved = folder.flatMap(canonicalPath).map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let identity = resolved.flatMap { fileIdentity($0, isDirectory: true) }
+    if let resolved {
+      let home = FileManager.default.homeDirectoryForCurrentUser.path
+      let storage = Storage.folder.path
+      guard identity != nil, resolved.path != "/", resolved.path != home,
+        !storage.hasPrefix(resolved.path + "/"), !resolved.path.hasPrefix(storage + "/"),
+        resolved.path != storage
+      else { throw LibraryError(.folderNotAllowed) }
+    }
+    try transaction {
+      // Deleting rows alone can leave old terms in the FTS shadow tables.
+      try run("DROP TABLE text_search")
+      try createTextSearch()
+      try run("DELETE FROM document_pages")
+      try run("DELETE FROM subject_citations")
+      try run("DELETE FROM page_texts")
+      try run("DELETE FROM documents")
+      let switchedOnPacks = switchedOnPacksToKeep()
+      try run("DELETE FROM state")
+      try keepSwitchedOnPacks(switchedOnPacks)
+      if let resolved, let identity {
+        try setValue(resolved.path, for: "root")
+        try setValue(identity, for: "identity")
+      }
+    }
+    try run("PRAGMA wal_checkpoint(TRUNCATE)")
+    try run("VACUUM")
+    try run("PRAGMA wal_checkpoint(TRUNCATE)")
+    try? FileManager.default.removeItem(at: Storage.lastLookupFile)
+    if let resolved, let identity {
+      try SavedFolder(path: resolved.path, identity: identity).save()
+    } else {
+      SavedFolder.clear()
+    }
+  }
+
+  /// Caller holds a transaction.
+  func removeDocument(_ sourceID: String) throws {
+    let textIDs = try run(
+      "SELECT DISTINCT text_id FROM document_pages WHERE source_id=?", [sourceID]
+    ).map { $0[0] }
+    try run("DELETE FROM document_pages WHERE source_id=?", [sourceID])
+    try run("DELETE FROM documents WHERE source_id=?", [sourceID])
+    for textID in textIDs {
+      try run(
+        """
+        UPDATE page_texts SET use_count=(SELECT count(*) FROM document_pages WHERE text_id=?1)
+        WHERE id=CAST(?1 AS INTEGER)
+        """, [textID])
+      let useCount = try run(
+        "SELECT use_count FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID]
+      ).first?.first
+      if useCount == "0" {
+        try run("DELETE FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID])
+        try run("DELETE FROM subject_citations WHERE text_id=CAST(? AS INTEGER)", [textID])
+        try run("DELETE FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID])
+      } else {
+        try refreshTitleKeywords(ofText: textID)
+      }
+    }
+  }
+
+  /// A shared text is searchable by the titles of every file containing it.
+  func refreshTitleKeywords(ofText textID: String) throws {
+    let keywords = try run(
+      """
+      SELECT DISTINCT d.title_keywords FROM document_pages p
+      JOIN documents d ON d.source_id=p.source_id
+      WHERE p.text_id=CAST(? AS INTEGER) ORDER BY d.path LIMIT 12
+      """, [textID]
+    ).map { $0[0] }
+    let combined = String(keywords.joined(separator: " · ").prefix(2000))
+    try run(
+      "UPDATE text_search SET title_keywords=?, folded_title=? WHERE rowid=CAST(? AS INTEGER)",
+      [combined, foldedIfNeeded(combined), textID])
+  }
+
+  func coverage() throws -> JSONObject {
+    let counts = try run(
+      """
+      SELECT count(*), coalesce(sum(page_count>0),0), coalesce(sum(warning!=''),0),
+          coalesce(sum(warning=?),0), coalesce(sum(warning IN (?,?,?)),0) FROM documents
+      """, [notDownloadedWarning, kindleWarning, googleDocsWarning, pagesWarning])[0]
+    return [
+      "total_files": Int(counts[0]) ?? 0,
+      "searchable_files": Int(counts[1]) ?? 0,
+      "files_with_warnings": Int(counts[2]) ?? 0,
+      "files_not_downloaded": Int(counts[3]) ?? 0,
+      "unreadable_formats": Int(counts[4]) ?? 0,
+      "last_scan": try value(for: "lastScan"),
+      "scan_status": try scanStatus(),
+    ]
+  }
+
+  /// A crashed scan leaves "scanning" behind.
+  func scanStatus() throws -> String {
+    let status = try value(for: "status")
+    return status == "scanning" && !IndexLock.isHeld ? "interrupted" : status
+  }
+}
+
+/// File types the reader turns into searchable text.
+enum DocumentFormat: String, CaseIterable, Sendable {
+  case pdf, epub, docx, doc, rtf, odt, txt
+
+  init?(path: String) { self.init(rawValue: (path as NSString).pathExtension.lowercased()) }
+
+  /// Only PDFs have fixed pages. Other formats are cut into numbered sections at paragraph breaks.
+  var hasFixedPages: Bool { self == .pdf }
+}
+
+let kindleWarning = "Kindle format"
+let googleDocsWarning = "Google Docs link"
+let pagesWarning = "Pages document"
+/// Book formats found in academic folders that cannot be read, listed so the researcher knows why they are missing.
+let unreadableFormatWarnings = [
+  "mobi": kindleWarning, "azw": kindleWarning, "azw3": kindleWarning, "kfx": kindleWarning,
+  "gdoc": googleDocsWarning, "pages": pagesWarning,
+]
+
+let datalessFlag: UInt32 = 0x4000_0000
+let notDownloadedWarning = "Not downloaded to this Mac"
+let unreadableWarning = "Offline or unreadable"
+let notDownloadedStatus = "some files not downloaded"
+
+/// Online-only placeholders from iCloud Drive, Google Drive or Dropbox. Reading one would start a download.
+func isNotDownloaded(_ url: URL) -> Bool {
+  var info = stat()
+  return lstat(url.path, &info) == 0 && info.st_flags & datalessFlag != 0
+}
+
+/// Nil for File Provider placeholders, whose contents must not be read.
+func fileIdentity(_ url: URL, isDirectory: Bool = false) -> String? {
+  var info = stat()
+  guard lstat(url.path, &info) == 0,
+    info.st_mode & S_IFMT == (isDirectory ? S_IFDIR : S_IFREG),
+    info.st_flags & datalessFlag == 0, access(url.path, R_OK) == 0
+  else { return nil }
+  let inode = "\(info.st_dev):\(info.st_ino)"
+  if isDirectory { return inode }
+  let modified = info.st_mtimespec
+  let changed = info.st_ctimespec
+  return
+    "\(inode):\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec):\(changed.tv_sec):\(changed.tv_nsec)"
+}
+
+/// Foundation's symlink resolution maps /private/tmp to /tmp, unlike the paths FileManager enumerates.
+func canonicalPath(_ url: URL) -> String? {
+  guard let resolved = realpath(url.path, nil) else { return nil }
+  defer { free(resolved) }
+  return String(cString: resolved)
+}
+
+func verifiedFile(in folder: URL, relativePath: String, expectedIdentity: String) throws -> URL {
+  let file = folder.appendingPathComponent(relativePath)
+  // A canonical path has no symlinks, "." or ".." components, so equality rules out escapes.
+  guard !expectedIdentity.isEmpty, file.path.hasPrefix(folder.path + "/"),
+    canonicalPath(file) == file.path,
+    fileIdentity(file) == expectedIdentity
+  else { throw LibraryError(.sourceChanged) }
+  return file
+}
+
+/// Case- and accent-insensitive form of author, title and filename for the author filter.
+func foldedForMatching(_ text: String) -> String {
+  text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+}
+
+extension Extraction {
+  /// Older readers omit page labels; treat them as unlabeled rather than unreadable.
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    pages = try values.decodeIfPresent([String].self, forKey: .pages) ?? []
+    pageLabels = try values.decodeIfPresent([String].self, forKey: .pageLabels) ?? []
+    embeddedTitle = try values.decodeIfPresent(String.self, forKey: .embeddedTitle) ?? ""
+    embeddedAuthor = try values.decodeIfPresent(String.self, forKey: .embeddedAuthor) ?? ""
+    warning = try values.decodeIfPresent(String.self, forKey: .warning) ?? ""
+    sha256 = try values.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+  }
+}
+
+struct Extraction: Codable {
+  var pages: [String] = []
+  var pageLabels: [String] = []
+  var embeddedTitle = ""
+  var embeddedAuthor = ""
+  var warning = ""
+  var sha256 = ""
+}

@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Researcher for Mac</title>
+<meta name="description" content="Link your academic library with ChatGPT. Every answer shows the page it came from. Free for Mac.">
+<link rel="icon" type="image/png" href="icon.png">
+<script>
+  // Runs before paint so the page never flashes the wrong language.
+  (function () {
+    var root = document.documentElement;
+    root.classList.add("js");
+    var saved = null;
+    try { saved = localStorage.getItem("lang"); } catch (error) {}
+    var prefersChinese = (navigator.languages || [navigator.language || ""]).some(function (tag) { return /^zh/i.test(tag); });
+    var language = saved || (prefersChinese ? "zh" : "en");
+    root.dataset.lang = language;
+    root.lang = language === "zh" ? "zh-Hant" : "en";
+  })();
+</script>
+<style>
+:root{
+  --ground:#EFE9DD; --ground-2:#E5DED0; --ink:#141C2B; --ink-2:#4A5364; --muted:#767E8C; --blue:#2C4A8F;
+  --hair:rgba(20,28,43,.16);
+  --serif:"Newsreader","Iowan Old Style","Palatino","Songti TC",ui-serif,Georgia,serif;
+  --mono:"Courier Prime","Courier New",ui-monospace,"PingFang TC",monospace;
+  --page:1120px; --gutter:clamp(20px,4vw,48px);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 19px/1.6 var(--serif);overflow-x:hidden}
+html[data-lang="zh"] body{font-family:"Iowan Old Style","PingFang TC",sans-serif;font-size:18px;line-height:1.8}
+html[data-lang="en"] .zh, html[data-lang="zh"] .en{display:none!important}
+a{color:inherit}
+p{margin:0}
+b{font-weight:600}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.wrap{max-width:var(--page);margin:0 auto;padding:0 var(--gutter)}
+.label{font:700 12px/1.6 var(--mono);letter-spacing:.1em;text-transform:uppercase}
+em.ink{font-style:italic;color:var(--blue)}
+html[data-lang="zh"] h1 em,h1 .together{white-space:nowrap}
+
+/* Navigation */
+nav{position:sticky;top:0;z-index:20;background:var(--ground);border-bottom:1px solid var(--hair)}
+nav .wrap{display:flex;align-items:center;gap:26px;height:60px}
+.wordmark{font:600 21px/1 var(--serif);letter-spacing:-.02em;text-decoration:none;margin-right:auto;white-space:nowrap}
+nav .links{display:flex;gap:24px}
+nav .links a{font:400 12px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;text-decoration:none;color:var(--ink-2)}
+nav .links a:hover{color:var(--ink)}
+.language{background:none;border:1px solid var(--hair);color:var(--ink);font:700 12px/1 var(--mono);letter-spacing:.08em;
+  padding:11px 12px;cursor:pointer;border-radius:0;white-space:nowrap}
+.language:hover{border-color:var(--ink)}
+
+/* Buttons */
+.button{display:inline-block;font:700 12.5px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;text-decoration:none;
+  padding:16px 22px;border:1px solid var(--ink);border-radius:0;transition:background .2s,color .2s}
+.button.primary{background:var(--ink);color:var(--ground)}
+.button.primary:hover{background:transparent;color:var(--ink)}
+.button.secondary{color:var(--ink)}
+.button.secondary:hover{background:var(--ink);color:var(--ground)}
+nav .button{padding:12px 16px}
+.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+
+/* Hero */
+.hero{position:relative;background:var(--ground-2);overflow:hidden;padding-top:clamp(40px,8vh,84px)}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:40px;align-items:center;min-height:min(540px,60vh)}
+.kicker{color:var(--muted);margin-bottom:18px}
+h1{font:600 clamp(42px,5.4vw,72px)/1.04 var(--serif);letter-spacing:-.02em;margin:0 0 24px}
+html[data-lang="zh"] h1{letter-spacing:0;line-height:1.18}
+.lead{font-size:clamp(20px,1.7vw,23px);color:var(--ink-2);max-width:24em;margin-bottom:14px}
+.dedication{font-style:italic;color:var(--ink-2);margin-bottom:32px}
+html[data-lang="zh"] .lead{margin-bottom:32px}
+.requirements{margin-top:16px;color:var(--muted);font:400 12px/1.6 var(--mono);letter-spacing:.06em}
+.hero-art{position:relative;width:min(440px,36vw);aspect-ratio:1;justify-self:center}
+.hero-logo{position:absolute;left:6%;top:0;width:80%;filter:drop-shadow(0 30px 30px rgba(20,28,43,.22))}
+.hero-dock,.hero-pen{position:absolute;left:2%;bottom:12%;width:104%;aspect-ratio:6.25}
+.hero-pen{display:none;transform:rotate(-26deg);filter:drop-shadow(0 22px 14px rgba(20,28,43,.3))}
+.spread{display:flex;justify-content:space-between;width:104%;margin:40px 0 0 -2%;font:600 clamp(80px,17vw,250px)/.8 var(--serif);
+  letter-spacing:-.03em;color:var(--ink);transform:translateY(22%);user-select:none;pointer-events:none;will-change:transform}
+
+/* Sections */
+section.part{position:relative;padding:clamp(80px,12vh,130px) 0;border-top:1px solid var(--hair)}
+section.alt{background:var(--ground-2)}
+.headline-row{display:flex;justify-content:space-between;align-items:center;gap:30px;margin-bottom:40px}
+.number{display:block;color:var(--blue);margin-bottom:10px}
+h2{font:600 clamp(34px,4vw,52px)/1.1 var(--serif);letter-spacing:-.02em;margin:0}
+html[data-lang="zh"] h2{letter-spacing:0;line-height:1.3}
+.dock{flex:none;width:min(300px,26vw);aspect-ratio:3}
+
+/* Features */
+.features{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--hair)}
+.features div{padding:26px 26px 6px 0}
+.features div + div{padding-left:26px;border-left:1px solid var(--hair)}
+.features h3{font:600 23px/1.25 var(--serif);letter-spacing:-.01em;margin:0 0 8px}
+.features p{color:var(--ink-2)}
+
+/* App screens, as numbered steps */
+.shots{list-style:none;margin:0;padding:0;counter-reset:shot}
+.shots li{counter-increment:shot;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:24px 48px;align-items:start;
+  padding:36px 0;border-top:1px solid var(--hair)}
+.shots li:last-child{border-bottom:1px solid var(--hair)}
+.shots h3{font:600 25px/1.3 var(--serif);letter-spacing:-.01em;margin:0 0 10px}
+.shots h3::before{content:counter(shot);display:block;font:700 12.5px/1.6 var(--mono);letter-spacing:.1em;color:var(--blue);margin-bottom:8px}
+.shots p{color:var(--ink-2)}
+.screen{border:1px solid var(--hair);background:#fff}
+.screen img{display:block;width:100%;height:auto}
+.demo-note{margin-top:14px;color:var(--muted);font:400 12px/1.6 var(--mono);letter-spacing:.06em}
+
+/* Setup guide */
+.guide-intro{font-size:21px;color:var(--ink-2);margin:-16px 0 30px}
+
+/* How it works */
+.how{list-style:none;margin:0;padding:0;border-top:1px solid var(--hair)}
+.how li{display:grid;grid-template-columns:10em 1fr;gap:18px;align-items:baseline;padding:20px 0;border-bottom:1px solid var(--hair)}
+.how .label{color:var(--muted)}
+.how p{font-size:21px}
+.privacy{margin-top:26px;color:var(--ink-2);font-style:italic}
+html[data-lang="zh"] .privacy{font-style:normal}
+
+/* Close */
+.close{padding:clamp(90px,13vh,140px) 0 0;border-top:1px solid var(--hair);overflow:hidden;text-align:center}
+.close-dock{width:300px;aspect-ratio:6.25;margin:0 auto 40px}
+.close h2{margin-bottom:30px}
+.close .actions{justify-content:center}
+footer{margin-top:clamp(80px,11vh,120px);border-top:1px solid var(--hair);padding:18px 0;color:var(--muted);font:400 12px/1.6 var(--mono);letter-spacing:.04em}
+footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-between;text-align:left}
+footer a{color:var(--ink)}
+.cropped{font:600 clamp(80px,19vw,280px)/.74 var(--serif);letter-spacing:-.04em;white-space:nowrap;margin-bottom:-.12em;user-select:none}
+
+/* The travelling product: one fixed element moved between the empty docks. */
+.traveller{position:fixed;left:0;top:0;z-index:10;width:500px;height:80px;pointer-events:none;will-change:transform,opacity;
+  filter:drop-shadow(0 24px 14px rgba(20,28,43,.3))}
+html:not(.js) .traveller{display:none}
+
+/* Entry reveals fire once. */
+.js .reveal{opacity:0;transform:translateY(14px);transition:opacity .7s cubic-bezier(.2,.7,.2,1),transform .7s cubic-bezier(.2,.7,.2,1)}
+.js .reveal.in{opacity:1;transform:none}
+
+@media (max-width:860px){
+  nav .links{display:none}
+  nav .wrap{gap:10px}
+  .wordmark{font-size:18px}
+  nav .button{padding:12px}
+  .hero-grid,.features,.shots li{grid-template-columns:1fr}
+  .features div,.features div + div{padding:20px 0 4px;border-left:0}
+  .hero-art{order:-1;width:min(260px,70vw);justify-self:start}
+  .hero-dock,.dock,.close-dock,.traveller{display:none}
+  .hero-pen{display:block}
+  .how li{grid-template-columns:1fr;gap:4px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js .reveal{opacity:1;transform:none;transition:none}
+  .hero-dock,.dock,.close-dock,.traveller{display:none}
+  .hero-pen{display:block}
+}
+</style>
+</head>
+<body>
+
+<nav aria-label="Main">
+  <div class="wrap">
+    <a class="wordmark" href="#top">Smart Researcher</a>
+    <div class="links">
+      <a href="#demo"><span class="en">The app</span><span class="zh">程式畫面</span></a>
+      <a href="#guide"><span class="en">How to use</span><span class="zh">使用方法</span></a>
+      <a href="#how"><span class="en">How it works</span><span class="zh">運作原理</span></a>
+    </div>
+    <button class="language" type="button" id="language" aria-label="Switch language · 切換語言"><span class="en">中文</span><span class="zh">EN</span></button>
+    <a class="button primary" href="https://github.com/chimapp/smart-researcher/releases/latest/download/Smart-Researcher.dmg"><span class="en">Download</span><span class="zh">下載</span></a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap hero-grid">
+    <div>
+      <p class="label kicker"><span class="en">Free · for Mac</span><span class="zh">免費 · Mac 版</span></p>
+      <h1>
+        <span class="en">Link your <em class="ink">academic library</em> with ChatGPT</span>
+        <span class="zh">把你的<em class="ink">學術資料庫</em><span class="together">連接到 ChatGPT</span></span>
+      </h1>
+      <p class="lead"><span class="en">Ask about your books in ChatGPT. Every answer shows the page it came from.</span><span class="zh">在 ChatGPT 問你資料庫裡的書，每個答案都附上出處頁碼。</span></p>
+      <p class="dedication en">Made for my dear sister’s study and research.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/chimapp/smart-researcher/releases/latest/download/Smart-Researcher.dmg"><span class="en">Download for Mac</span><span class="zh">下載 Mac 版</span></a>
+        <a class="button secondary" href="#guide"><span class="en">How to use</span><span class="zh">使用方法</span></a>
+      </div>
+      <p class="requirements"><span class="en">Apple silicon Mac · macOS 14 or later</span><span class="zh">Apple 晶片 Mac · macOS 14 或以上</span></p>
+    </div>
+    <div class="hero-art">
+      <img class="hero-logo" src="icon.png" alt="Smart Researcher app icon">
+      <div class="hero-dock" data-dock data-rotate="-26"></div>
+      <img class="hero-pen" src="pen.svg" alt="">
+    </div>
+  </div>
+  <div class="spread" aria-hidden="true"><span>R</span><span>E</span><span>S</span><span>E</span><span>A</span><span>R</span><span>C</span><span>H</span></div>
+</header>
+
+<main>
+<section class="part" id="what">
+  <div class="wrap">
+    <div class="headline-row">
+      <h2 class="reveal"><span class="number label">01</span><span class="en">What it does</span><span class="zh">功能</span></h2>
+      <div class="dock" data-dock data-rotate="-8"></div>
+    </div>
+    <div class="features reveal">
+      <div><h3><span class="en">Searches your folder</span><span class="zh">搜尋資料夾</span></h3><p><span class="en">PDF, EPUB, Word and more.</span><span class="zh">PDF、EPUB、Word 等格式。</span></p></div>
+      <div><h3><span class="en">Shows the page</span><span class="zh">附上頁碼</span></h3><p><span class="en">Every quote says where it’s from.</span><span class="zh">每段引文都有出處。</span></p></div>
+      <div><h3><span class="en">Checks quotes</span><span class="zh">核對引文</span></h3><p><span class="en">Word for word against the original.</span><span class="zh">與原文逐字對照。</span></p></div>
+    </div>
+  </div>
+</section>
+
+<section class="part alt" id="demo" data-offstage>
+  <div class="wrap">
+    <div class="headline-row">
+      <h2 class="reveal"><span class="number label">02</span><span class="en">The app</span><span class="zh">程式畫面</span></h2>
+    </div>
+    <ol class="shots">
+      <li class="reveal">
+        <div><h3><span class="en">Choose your folder</span><span class="zh">選擇資料夾</span></h3>
+          <p><span class="en">Smart Researcher reads your books and adds new files by itself.</span><span class="zh">Smart Researcher 會讀取你的書，並自動加入新檔案。</span></p></div>
+        <div class="screen">
+          <img class="en" src="screens/library-en.png" width="760" height="400" alt="Library tab: Research Library, 402 files ready to search">
+          <img class="zh" src="screens/library-zh.png" width="760" height="400" alt="資料庫分頁：Research Library，402 個檔案可搜尋">
+        </div>
+      </li>
+      <li class="reveal">
+        <div><h3><span class="en">Connect ChatGPT once</span><span class="zh">連接 ChatGPT 一次</span></h3>
+          <p><span class="en">Follow the steps in ChatGPT’s settings. The Copy buttons fill in what it needs.</span><span class="zh">按步驟在 ChatGPT 設定中加入，用複製按鈕填寫所需資料。</span></p></div>
+        <div class="screen">
+          <img class="en" src="screens/connect-en.png" width="760" height="790" alt="Connect ChatGPT tab with setup steps and Copy buttons" loading="lazy">
+          <img class="zh" src="screens/connect-zh.png" width="760" height="790" alt="連接 ChatGPT 分頁，有設定步驟和複製按鈕" loading="lazy">
+        </div>
+      </li>
+      <li class="reveal">
+        <div><h3><span class="en">Check the original page</span><span class="zh">核對原文頁面</span></h3>
+          <p><span class="en">ChatGPT’s answers include a source code and page. Paste them here to see the original.</span><span class="zh">ChatGPT 的答案附有來源編號和頁碼，貼到這裡就能查看原文。</span></p></div>
+        <div class="screen">
+          <img class="en" src="screens/check-en.png" width="760" height="380" alt="Check a Source tab showing page 42 of a fictional book" loading="lazy">
+          <img class="zh" src="screens/check-zh.png" width="760" height="380" alt="核對出處分頁，顯示虛構書籍第 42 頁" loading="lazy">
+        </div>
+      </li>
+    </ol>
+    <p class="demo-note"><span class="en">Screens from the app, with fictional books.</span><span class="zh">程式實際畫面，使用虛構的書。</span></p>
+  </div>
+</section>
+
+<section class="part" id="guide">
+  <div class="wrap">
+    <div class="headline-row">
+      <h2 class="reveal"><span class="number label">03</span><span class="en">How to use</span><span class="zh">使用方法</span></h2>
+      <div class="dock" data-dock data-rotate="-15"></div>
+    </div>
+    <p class="guide-intro"><span class="en">Set it up once. It takes about ten minutes. The guide shows every step.</span><span class="zh">只需設定一次，約十分鐘。使用方法逐步說明每個步驟。</span></p>
+    <a class="button primary" href="getting-started.pdf"><span class="en">How to use (PDF)</span><span class="zh">使用方法 (PDF)</span></a>
+  </div>
+</section>
+
+<section class="part alt" id="how" data-offstage>
+  <div class="wrap">
+    <div class="headline-row">
+      <h2 class="reveal"><span class="number label">04</span><span class="en">How it works</span><span class="zh">運作原理</span></h2>
+    </div>
+    <ul class="how reveal">
+      <li><span class="label"><span class="en">Reads</span><span class="zh">讀取</span></span><p><span class="en">It reads the files in your folder and keeps a search index on your Mac.</span><span class="zh">它讀取資料夾裡的檔案，在你的 Mac 上建立搜尋索引。</span></p></li>
+      <li><span class="label"><span class="en">Connects</span><span class="zh">連接</span></span><p><span class="en">ChatGPT for desktop looks things up through MCP, with three read-only tools.</span><span class="zh">ChatGPT 桌面版透過 MCP 查詢，只有三個唯讀工具。</span></p></li>
+      <li><span class="label"><span class="en">Cites</span><span class="zh">引用</span></span><p><span class="en">Answers point to the exact PDF page or chapter, so you can check before you cite.</span><span class="zh">答案指向確切的 PDF 頁碼或章節，方便你引用前核對。</span></p></li>
+      <li><span class="label"><span class="en">Updates</span><span class="zh">更新</span></span><p><span class="en">It updates itself. Uninstall removes everything it saved.</span><span class="zh">它會自動更新；解除安裝會移除它保存的一切。</span></p></li>
+    </ul>
+    <p class="privacy reveal"><span class="en">Your files stay on your Mac. Passages ChatGPT reads are sent to ChatGPT.</span><span class="zh">檔案留在你的 Mac；ChatGPT 讀取的段落會送到 ChatGPT。</span></p>
+  </div>
+</section>
+
+<section class="close" id="download">
+  <div class="wrap">
+    <div class="close-dock" data-dock data-rotate="0"></div>
+    <h2 class="reveal"><span class="en">Download Smart Researcher</span><span class="zh">下載 Smart Researcher</span></h2>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/chimapp/smart-researcher/releases/latest/download/Smart-Researcher.dmg"><span class="en">Download for Mac</span><span class="zh">下載 Mac 版</span></a>
+      <a class="button secondary" href="getting-started.pdf"><span class="en">How to use (PDF)</span><span class="zh">使用方法 (PDF)</span></a>
+    </div>
+  </div>
+  <footer>
+    <div class="wrap">
+      <span><span class="en">Open source on</span><span class="zh">開源於</span> <a href="https://github.com/chimapp/smart-researcher">GitHub</a></span>
+      <span><span class="en">MIT licence · Not affiliated with OpenAI</span><span class="zh">MIT 授權 · 與 OpenAI 無關</span></span>
+    </div>
+  </footer>
+  <div class="cropped" aria-hidden="true">Researcher</div>
+</section>
+</main>
+
+<img class="traveller" src="pen.svg" alt="">
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  var narrow = window.matchMedia("(max-width: 860px)");
+  var titles = { en: "Smart Researcher for Mac", zh: "Smart Researcher · Mac 版" };
+
+  function setLanguage(language) {
+    root.dataset.lang = language;
+    root.lang = language === "zh" ? "zh-Hant" : "en";
+    document.title = titles[language];
+    try { localStorage.setItem("lang", language); } catch (error) {}
+    refresh();
+  }
+  document.title = titles[root.dataset.lang];
+  document.getElementById("language").addEventListener("click", function () {
+    setLanguage(root.dataset.lang === "zh" ? "en" : "zh");
+  });
+
+  // Reveals fire once and never reverse.
+  function reveal(element) { element.classList.add("in"); }
+  if ("IntersectionObserver" in window) {
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        reveal(entry.target);
+        observer.unobserve(entry.target);
+      });
+    }, { threshold: 0.18 });
+    document.querySelectorAll(".reveal").forEach(function (element) { observer.observe(element); });
+  } else {
+    document.querySelectorAll(".reveal").forEach(reveal);
+  }
+
+  // The travelling pen and the wordmark spread follow scroll position, so they reverse on the way up.
+  var traveller = document.querySelector(".traveller");
+  var spread = document.querySelector(".spread");
+  var hero = document.querySelector(".hero");
+  var stops = [];
+
+  function centreOf(element) {
+    var rect = element.getBoundingClientRect();
+    return { x: rect.left + window.scrollX + rect.width / 2, y: rect.top + window.scrollY + rect.height / 2, width: rect.width };
+  }
+  // Docks hold the pen; offstage marks send it past the right edge so it never covers reading text.
+  function measure() {
+    var width = traveller.offsetWidth;
+    stops = [].map.call(document.querySelectorAll("[data-dock],[data-offstage]"), function (mark) {
+      var box = centreOf(mark);
+      if (mark.hasAttribute("data-offstage")) {
+        return { x: window.innerWidth + width * 0.6, y: box.y, scale: 0.5, rotate: 40, opacity: 0 };
+      }
+      return { x: box.x, y: box.y, scale: box.width / width, rotate: Number(mark.dataset.rotate), opacity: 1 };
+    });
+    var lastScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    stops.forEach(function (stop, index) {
+      var wanted = index === 0 ? 0 : stop.y - window.innerHeight / 2;
+      var previous = index === 0 ? -1 : stops[index - 1].scroll;
+      stop.scroll = Math.max(previous + 1, Math.min(lastScroll, wanted));
+    });
+  }
+  function ease(progress) { return progress < 0.5 ? 4 * progress * progress * progress : 1 - Math.pow(-2 * progress + 2, 3) / 2; }
+  function mix(from, to, amount) { return from + (to - from) * amount; }
+
+  function place() {
+    var still = reducedMotion.matches || narrow.matches;
+    if (!still && stops.length > 1) {
+      var scroll = window.scrollY;
+      var index = 0;
+      while (index < stops.length - 2 && scroll > stops[index + 1].scroll) index++;
+      var from = stops[index], to = stops[index + 1];
+      var amount = ease(Math.min(1, Math.max(0, (scroll - from.scroll) / (to.scroll - from.scroll))));
+      var x = mix(from.x, to.x, amount) - window.scrollX - traveller.offsetWidth / 2;
+      var y = mix(from.y, to.y, amount) - scroll - traveller.offsetHeight / 2;
+      traveller.style.transform = "translate3d(" + x + "px," + y + "px,0) rotate(" + mix(from.rotate, to.rotate, amount) + "deg) scale(" + mix(from.scale, to.scale, amount) + ")";
+      traveller.style.opacity = mix(from.opacity, to.opacity, amount);
+    }
+    if (!reducedMotion.matches) {
+      var heroProgress = Math.min(1, Math.max(0, window.scrollY / hero.offsetHeight));
+      spread.style.transform = "translateY(" + (22 - heroProgress * 14) + "%) scaleX(" + (1 + heroProgress * 0.04) + ")";
+    }
+  }
+  function refresh() { measure(); place(); }
+
+  var pending = false;
+  window.addEventListener("scroll", function () {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function () { pending = false; place(); });
+  }, { passive: true });
+  window.addEventListener("resize", refresh);
+  window.addEventListener("load", refresh);
+  refresh();
+})();
+</script>
+</body>
+</html>

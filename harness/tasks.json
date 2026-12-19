@@ -1,0 +1,68 @@
+[
+  {
+    "id": "P00",
+    "title": "Reproduce the Mac pilot",
+    "status": "done",
+    "accept": "Build the app and test the isolated runtime, extraction, read-only retrieval, stale references and removal. Keep the original trial limitations visible.",
+    "result": "Built and packaged the 0.2 pilot on the development Mac (Apple M1, macOS 27.3) with an ad hoc signature. make verify called all three packaged tools in two isolated ChatGPT runtime sessions on synthetic PDFs. A permitted trial on a private book collection left every original byte-identical, and 3,180 of 3,215 pages yielded text."
+  },
+  {
+    "id": "P01",
+    "title": "Prove the packaged ChatGPT conversation",
+    "status": "done",
+    "accept": "Use make demo and the packaged app on a logged-in Mac. Verify folder permissions, page preview, automatic follow-up, absence, quote checking, changes and reconnection after restart. Record observed calls and prompts.",
+    "result": "A tester ran the desktop trial on the development Mac with make demo PDFs. Setup, the four prompts with packaged smart_researcher calls, answer quality, restart, adding and removing a PDF all passed. Not observed: the ChatGPT mode named separately, disconnect, reboot, plan usage and Open in Preview. These carry over to P07 and P08."
+  },
+  {
+    "id": "P02",
+    "title": "Harden local access and recovery",
+    "status": "done",
+    "accept": "Meet plan §4. Test revocation, path replacement, online-only placeholders, untrusted PDFs, worker limits, private storage, concurrent work, interrupted scans, low disk and repair without data loss.",
+    "result": "Every automated plan §4 check passes in tests/hardening.py and tests/library.py: private storage, revocation, folder replacement, stable source IDs, a single index writer, interrupted scans, low disk, repair, inert hostile PDFs, reader limits and unchanged originals. Libraries are read from this Mac only. Online-only placeholders (dataless flag) are never opened; files are listed as not downloaded, folders are skipped, the window asks for them to be downloaded first and coverage reports pdfs_not_downloaded. No automated fixture can create a real placeholder, so that path is covered by code review and the unchanged unreadable-file tests."
+  },
+  {
+    "id": "P03",
+    "title": "Complete citation and search behavior",
+    "status": "done",
+    "accept": "Meet §3 with bounded input and output, precise page and revision provenance, phrase, author and Scripture filters, multilingual samples, exact versus normalized matches, incomplete coverage and honest missing results. Build repeatable quality tests.",
+    "result": "Automated on synthetic PDFs (make ci, make verify on the development Mac). Bounded tools: strict schemas, 6 hits of 600 characters, a cursor for up to 66 results, read_passage up to 6,000 characters with next_offset and optional adjoining pages. Provenance: physical pdf_page, a 12-hex revision of the PDF bytes, the PDF's own label as unverified_page_label with page_label_repeats, and identity checks before every read. Phrase, author, folder and reference filters (subject packs: DOI and ISBN always, Bible verses when switched on); Chinese by character, unaccented Greek and unpointed Hebrew; verify_quote reports exact, normalized, none or unavailable plus multiple. Coverage, unavailable hits and more_results separate empty from incomplete. tests/benchmark.py: 20/20 known answers in the top five (18 first), 5/5 no-answer queries empty, excerpts traced, about 15 ms per helper call. Every helper error carries an SR code. Not done: MCP cancellation notifications (requests finish in milliseconds), and how ChatGPT uses cursor, context and page labels is untested in a live conversation; that carries over to P08."
+  },
+  {
+    "id": "P04",
+    "title": "Complete first run and daily use",
+    "status": "done",
+    "accept": "Meet §2 in English and Traditional Chinese. Exercise startup, connection health, indexing progress, PDF preview, keyboard-only use (owner: no other accessibility scope for now), repair, disconnect, forget and uninstall. Refresh guides using tested screens.",
+    "result": "Built: every window action is in the menu bar (⌘1–3 tabs, ⌘O folder, ⌘R check, ⌘⇧C copy command, ⌘⇧T test connection), focus rings on custom buttons, Help → Getting Started Guide bundled in the app, folder preview counts online-only items and warns under 5 GB free, Test Connection starts the bundled helper and lists its tools (SR-701 on failure) separately from ChatGPT's last search, and Uninstall removes only app data (SR-106 on failure). Automated: model trial checks the connector test and that uninstall leaves PDFs untouched. Not built by choice: per-subfolder collection selection; the researcher picks one folder and duplicate works are already collapsed in search. The owner waived the manual P04 keyboard trial, so it was not run; automated checks only. Chinese Connect ChatGPT steps use ChatGPT's own Traditional Chinese labels (設定 › 外掛程式 › 加入 MCP 伺服器), checked against owner screenshots. Academic folder formats: EPUB (chapter headings, copy protection refused, archive bomb limits), Word, RTF, OpenDocument and text are read in sections of about 3,000 characters and cited by chapter and section; Kindle, Google Docs links and Pages files are listed with a reason. tests/formats.py covers them in make app-test; make ci and make verify pass, and the update test now waits for Sparkle's installer instead of a fixed delay. Carry over to P07 and P08: keyboard-only use, one EPUB and one Word file in Check a Source, and the Chinese ChatGPT labels on the release Mac."
+  },
+  {
+    "id": "P05",
+    "title": "Build distribution and update tooling",
+    "status": "active",
+    "accept": "Implement §5 locally. Pin dependencies, prepare hardened nested signing, notarization and DMG verification, signed Sparkle updates with preferences, safe migration and rollback. Test failure modes with disposable credentials and fixtures.",
+    "result": "In progress. Owner decisions: no Apple Developer ID or notarization; the researcher allows the first launch with Open Anyway; Sparkle updates signed with our own EdDSA key, hosted on GitHub Pages (feed, download page) and Releases (ZIP) once the repository is public. Built: Sparkle 2.10.1 pinned by SHA-256, embedded without sandbox services, ad hoc signed. Real key created with owner approval in the release Mac's login Keychain (account smart-researcher); public key and feed in packaging/updates.mk; test profiles never start the updater without a test feed. make release VERSION=x bumps, runs CI, checks the app's key matches the Keychain key, zips, signs and writes site/appcast.xml without uploading; runbook docs/maintainers/releasing.md; Pages workflow publishes site/ and the guide. tests/updates.py (make verify) packages through the release script with a disposable key and proves in-place install on quit, helper path kept, no quarantine, forged signature refused. Uninstall now removes index, preferences, caches, update downloads and privacy permissions after the app quits and moves the app to the Trash; tests/uninstall.py proves nothing under the test bundle ID remains. A dry-run signature with the real key verified. Next: owner backs up the key, makes the repository public and approves the first release; P07 confirms on a fresh account that the downloaded app's helper runs from ChatGPT after Open Anyway, that the app moves itself to the Trash, and an unattended upgrade. Published: the repository is public on GitHub under the MIT licence; CI passes on GitHub's macos-15 runner, and Pages builds from Actions and serves the download page. The feed appears with the first release."
+  },
+  {
+    "id": "P06",
+    "title": "Prepare the product page and maintainer runbook",
+    "status": "pending",
+    "accept": "Prepare bilingual static help, tested download link validation, release notes, privacy, removal and support. Document build, update feed, key custody, renewal alerts, recovery, dependency review and host compatibility checks."
+  },
+  {
+    "id": "P07",
+    "title": "Verify a signed download and unattended upgrade",
+    "status": "pending",
+    "accept": "With publisher approval, rehearse real signed and notarized versions on a clean standard account via an approved staging channel. Verify Gatekeeper, unattended v1 to v2, failed updates, retained helper path, reboot and follow-up."
+  },
+  {
+    "id": "P08",
+    "title": "Run the researcher's acceptance trial",
+    "status": "pending",
+    "accept": "With consent complete every §7 target. Confirm the actual ChatGPT bill and usage, setup time, three independent sessions, 20 searches, five absent cases, 30 citations, performance and recovery. Record aggregate evidence and remaining limitations."
+  },
+  {
+    "id": "P09",
+    "title": "Review the release candidate",
+    "status": "pending",
+    "accept": "Close outstanding defects. Match app, docs, verified artifact digest and feed. Record supported versions, maintainer ownership, support and recovery drill. Run final verification and obtain human release approval before publication."
+  }
+]

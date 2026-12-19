@@ -1,0 +1,12 @@
+#!/bin/sh
+# Prefer an ordinary checkout. Never discover a repository in a parent folder.
+set -eu
+cd "$(dirname "$0")/.."
+if [ -e .git ]; then
+    exec git "$@"
+fi
+if [ -f .local/repository/HEAD ]; then
+    exec git --git-dir="$PWD/.local/repository" --work-tree="$PWD" "$@"
+fi
+echo "No project Git metadata. Run git init -b main from the root in a writable checkout." >&2
+exit 1

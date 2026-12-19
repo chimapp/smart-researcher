@@ -1,0 +1,34 @@
+# Build products, personal settings, temporary Git metadata
+/.build/
+/dist/
+/.local/
+/.claude/settings.local.json
+/.swiftpm/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+__pycache__/
+*.py[cod]
+*.log
+.env
+.env.*
+!.env.example
+
+# No library data, extracted text stores or signing material
+*.sqlite*
+*.db
+*.db-*
+*.epub
+*.mobi
+*.pdf
+!docs/mac-quick-start.pdf
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.zip
+*.dmg
+*.app/

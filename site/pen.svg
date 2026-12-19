@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 160" width="1000" height="160">
+  <defs>
+    <!-- Glossy black resin: rim light, sharp top reflection, dark core, warm bounce from the paper below. -->
+    <linearGradient id="resin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3B414C"/>
+      <stop offset=".07" stop-color="#151920"/>
+      <stop offset=".16" stop-color="#5E6572"/>
+      <stop offset=".24" stop-color="#171B22"/>
+      <stop offset=".55" stop-color="#06080C"/>
+      <stop offset=".8" stop-color="#0E1117"/>
+      <stop offset=".93" stop-color="#3A3833"/>
+      <stop offset="1" stop-color="#14171D"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7A5420"/>
+      <stop offset=".14" stop-color="#FFF0C2"/>
+      <stop offset=".3" stop-color="#E2B866"/>
+      <stop offset=".62" stop-color="#9C6E2B"/>
+      <stop offset=".86" stop-color="#D7AE63"/>
+      <stop offset="1" stop-color="#6E4A18"/>
+    </linearGradient>
+    <linearGradient id="nib" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FBEBC0"/>
+      <stop offset=".35" stop-color="#E4BE72"/>
+      <stop offset=".7" stop-color="#B88A3E"/>
+      <stop offset="1" stop-color="#86601F"/>
+    </linearGradient>
+    <linearGradient id="nib-shade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5B3E12" stop-opacity=".0"/>
+      <stop offset=".7" stop-color="#5B3E12" stop-opacity=".0"/>
+      <stop offset="1" stop-color="#5B3E12" stop-opacity=".35"/>
+    </linearGradient>
+    <linearGradient id="tipping" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F4F5F7"/>
+      <stop offset="1" stop-color="#8E939B"/>
+    </linearGradient>
+    <filter id="soft" x="-5%" y="-200%" width="110%" height="500%"><feGaussianBlur stdDeviation="1.6"/></filter>
+    <filter id="softer" x="-5%" y="-200%" width="110%" height="500%"><feGaussianBlur stdDeviation="3"/></filter>
+  </defs>
+
+  <!-- Feed, seen just under the nib -->
+  <path d="M60 86 C110 92 150 96 182 98 L182 104 C150 103 110 98 60 88 Z" fill="#14171D"/>
+
+  <!-- Nib -->
+  <path d="M10 80 C42 75 84 64 124 58 C146 55 166 54 184 54 L184 106 C166 106 146 105 124 102 C84 96 42 85 10 80 Z" fill="url(#nib)"/>
+  <path d="M10 80 C42 75 84 64 124 58 C146 55 166 54 184 54 L184 106 C166 106 146 105 124 102 C84 96 42 85 10 80 Z" fill="url(#nib-shade)"/>
+  <path d="M28 76 C70 68 110 60 150 57" fill="none" stroke="#FFFBEA" stroke-opacity=".75" stroke-width="2.4" stroke-linecap="round" filter="url(#soft)"/>
+  <path d="M138 62 C150 66 156 72 158 80 C156 88 150 94 138 98" fill="none" stroke="#8A6223" stroke-opacity=".55" stroke-width="1.2"/>
+  <path d="M150 60 C162 66 168 73 170 80 C168 87 162 94 150 100" fill="none" stroke="#8A6223" stroke-opacity=".45" stroke-width="1.2"/>
+  <path d="M14 80 H112" stroke="#3E2A0C" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M112 80 C112 75 117 73 121 75 C123 76 124 78 124 80 C124 82 123 84 121 85 C117 87 112 85 112 80 Z" fill="#3E2A0C"/>
+  <ellipse cx="13" cy="80" rx="4.5" ry="3.2" fill="url(#tipping)"/>
+
+  <!-- Grip section, slightly waisted -->
+  <path d="M184 53 C226 51 270 49 334 45 L334 115 C270 111 226 109 184 107 Z" fill="url(#resin)"/>
+  <path d="M190 61 C236 59 280 56 330 53" fill="none" stroke="#FFFFFF" stroke-opacity=".55" stroke-width="2.6" stroke-linecap="round" filter="url(#soft)"/>
+
+  <!-- Threads -->
+  <rect x="334" y="46" width="16" height="68" fill="url(#resin)"/>
+  <g stroke="#000000" stroke-opacity=".7" stroke-width="1.4">
+    <path d="M336 46 V114"/><path d="M341 46 V114"/><path d="M346 46 V114"/>
+  </g>
+
+  <!-- Gold ring -->
+  <rect x="350" y="42" width="16" height="76" fill="url(#gold)"/>
+  <rect x="350" y="42" width="2" height="76" fill="#5E4013" opacity=".6"/>
+  <rect x="364" y="42" width="2" height="76" fill="#5E4013" opacity=".6"/>
+
+  <!-- Barrel, tapering a little toward the end -->
+  <path d="M366 41 C540 36 730 37 888 45 L888 115 C730 123 540 124 366 119 Z" fill="url(#resin)"/>
+  <path d="M376 53 C540 48 730 49 880 55.5" fill="none" stroke="#FFFFFF" stroke-opacity=".7" stroke-width="3" stroke-linecap="round" filter="url(#soft)"/>
+  <path d="M376 56 C540 51 730 52 880 58" fill="none" stroke="#FFFFFF" stroke-opacity=".18" stroke-width="9" stroke-linecap="round" filter="url(#softer)"/>
+  <path d="M390 110 C540 114 730 113 870 106" fill="none" stroke="#E9DCC3" stroke-opacity=".22" stroke-width="5" stroke-linecap="round" filter="url(#softer)"/>
+
+  <!-- End rings and blind cap -->
+  <rect x="888" y="44" width="7" height="72" fill="url(#gold)"/>
+  <rect x="899" y="45" width="4" height="70" fill="url(#gold)"/>
+  <rect x="895" y="45" width="4" height="70" fill="url(#resin)"/>
+  <path d="M903 45 L958 47 C984 49 992 62 992 80 C992 98 984 111 958 113 L903 115 Z" fill="url(#resin)"/>
+  <path d="M910 56 L956 57 C972 58 980 62 984 67" fill="none" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="2.6" stroke-linecap="round" filter="url(#soft)"/>
+</svg>

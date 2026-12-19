@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+
+/// Renders window states to PNG inside this process, so no screen recording permission is needed.
+@MainActor
+func render<Content: View>(_ view: Content, width: CGFloat, height: CGFloat, to file: URL) throws {
+  let host = NSHostingView(rootView: view.frame(width: width, height: height))
+  host.frame = CGRect(x: 0, y: 0, width: width, height: height)
+  let window = NSWindow(
+    contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  window.appearance = NSAppearance(named: .aqua)
+  window.contentView = host
+  host.layoutSubtreeIfNeeded()
+  RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+  guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+  host.cacheDisplay(in: host.bounds, to: bitmap)
+  try bitmap.representation(using: .png, properties: [:])?.write(to: file)
+}
+
+@MainActor
+func sampleHit(_ title: String, page: Int, text: String, format: String = "pdf", chapter: String = "") -> Hit {
+  var hit = Hit(
+    sourceID: "7F1EE0CFDA054F58", path: "Shelf/\(title).\(format)", title: title, page: page, text: text,
+    fileIdentity: "", warning: "")
+  hit.pageLabel = chapter
+  return hit
+}
+
+@MainActor
+func run() async throws {
+  guard ProcessInfo.processInfo.environment["SR_TEST_HOME"] != nil else { exit(2) }
+  let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+  try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+  _ = NSApplication.shared
+  NSApp.setActivationPolicy(.prohibited)
+  let model = LibraryModel(
+    reader: URL(fileURLWithPath: "/usr/bin/false"), refreshesAutomatically: false)
+  while model.isBusy { try await Task.sleep(nanoseconds: 50_000_000) }
+
+  func window(
+    _ name: String, chinese: Bool = false, section: Section = .library, height: CGFloat = 640,
+    advancedOptions: Bool = false
+  ) throws {
+    let state = WindowState()
+    state.section = section
+    state.showsAdvancedOptions = advancedOptions
+    state.query = section == .checkSource ? "7F1EE0CFDA054F58" : ""
+    state.pageNumber = section == .checkSource ? "42" : ""
+    try render(
+      MainWindow(model: model, useChinese: .constant(chinese), state: state), width: 760, height: height,
+      to: output.appendingPathComponent(name + ".png"))
+  }
+
+  if CommandLine.arguments.contains("--site") {
+    try renderSiteScreens(model: model, window: window)
+    print("Rendered download page screens to \(output.path)")
+    return
+  }
+
+  try window("01-first-run")
+  try window("02-connect", section: .connect, height: 820)
+  try window("02-connect-zh", chinese: true, section: .connect, height: 820)
+  try render(
+    ScrollView { ConnectScreen(model: model, text: Localizer(useChinese: false), isChatGPTInstalled: false).padding(40) }
+      .background(Palette.page),
+    width: 760, height: 700, to: output.appendingPathComponent("02-connect-no-chatgpt.png"))
+  model.connectorCheck = .working
+  model.lastToolRequest = Date()
+  try window("02-connect-tested", section: .connect, height: 900)
+  model.connectorCheck = nil
+  model.lastToolRequest = nil
+
+  model.folderPath = "/Fictional/Research Library"
+  model.isScanning = true
+  model.progress = ScanProgress(
+    isFindingFiles: false, checked: 63, total: 402, parsed: 63, needsReading: 402,
+    currentFile: "Fictional work 061.pdf")
+  model.readingStartedAt = Date().addingTimeInterval(-40)
+  try window("03-reading")
+
+  model.isScanning = false
+  model.totalFiles = 402
+  model.searchableFiles = 399
+  model.lastScan = Date()
+  model.indexBytes = 3_800_000
+  model.scanStatus = "ready"
+  model.pendingReading = ReadingEstimate(count: 1250, seconds: 840)
+  try window("04-waiting-for-consent")
+  try window("04-waiting-for-consent-zh", chinese: true)
+  model.pendingReading = nil
+
+  model.checkOutcome = CheckOutcome(added: 0, changed: 0, removed: 0)
+  try window("05-checked-nothing-new")
+  model.checkOutcome = CheckOutcome(added: 3, changed: 1, removed: 1)
+  try window("05-checked-changes-zh", chinese: true)
+  model.checkOutcome = nil
+
+  model.fileWarnings = [
+    FileWarning(path: "Shelf 1/Scanned lecture notes.pdf", message: "No text found · check scan"),
+    FileWarning(path: "Shelf 2/Publisher edition.epub", message: "Locked or copying restricted"),
+    FileWarning(path: "Shelf 3/Online only.pdf", message: notDownloadedWarning),
+    FileWarning(path: "Shelf 4/Field guide.mobi", message: kindleWarning),
+  ]
+  try window("06-ready")
+  try window("06-ready-advanced-options", advancedOptions: true)
+  try window("06-ready-advanced-options-zh", chinese: true, advancedOptions: true)
+  model.switchedOnPacks = [biblePack.id]
+  try window("06-ready-bible-on", advancedOptions: true)
+  model.switchedOnPacks = []
+  model.pausedUntil = Date().addingTimeInterval(600)
+  try window("07-paused")
+  model.pausedUntil = nil
+
+  model.problem = LibraryError(.folderUnavailable)
+  try window("08-problem")
+  try window("08-problem-zh", chinese: true)
+  model.problem = nil
+
+  try window("09-check-source-empty", section: .checkSource)
+  model.hits = [
+    sampleHit(
+      "A Fictional Study of River Deltas", page: 42,
+      text:
+        "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read."
+    ),
+    sampleHit(
+      "Silence and the Novel (edited volume)", page: 17,
+      text: "Chapter 3 by Ines Varga. Silence in letters becomes a form of resistance for the narrator.",
+      format: "epub", chapter: "Chapter 3: Letters"),
+  ]
+  model.hasSearched = true
+  try window("10-check-source-results", section: .checkSource)
+  print("Rendered screens to \(output.path)")
+}
+
+/// Clean states for the download page, in both languages, with a fixed clock so reruns match.
+@MainActor
+func renderSiteScreens(
+  model: LibraryModel,
+  window: (String, Bool, Section, CGFloat, Bool) throws -> Void
+) throws {
+  let morning = Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date())!
+  for (suffix, chinese) in [("en", false), ("zh", true)] {
+    try window("first-run-" + suffix, chinese, .library, 400, false)
+  }
+  model.folderPath = "/Fictional/Research Library"
+  model.totalFiles = 402
+  model.searchableFiles = 402
+  model.lastScan = morning
+  model.indexBytes = 3_800_000
+  model.scanStatus = "ready"
+  model.connectorCheck = .working
+  model.lastToolRequest = morning
+  // A source code and page from ChatGPT's answer lead to exactly one passage.
+  model.hits = [
+    sampleHit(
+      "A Fictional Study of River Deltas", page: 42,
+      text:
+        "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read."
+    )
+  ]
+  model.hasSearched = true
+  for (suffix, chinese) in [("en", false), ("zh", true)] {
+    try window("library-" + suffix, chinese, .library, 400, false)
+    try window("connect-" + suffix, chinese, .connect, 790, false)
+    try window("check-" + suffix, chinese, .checkSource, 380, false)
+  }
+}
+
+try await run()
