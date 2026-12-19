@@ -3,11 +3,11 @@
 <channel>
 <title>Smart Researcher</title>
 <item>
-<title>Version 0.4.2</title>
-<sparkle:version>6</sparkle:version>
-<sparkle:shortVersionString>0.4.2</sparkle:shortVersionString>
+<title>Version 0.4.3</title>
+<sparkle:version>7</sparkle:version>
+<sparkle:shortVersionString>0.4.3</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-<enclosure url="https://github.com/chimapp/smart-researcher/releases/download/v0.4.2/Smart-Researcher.zip" type="application/octet-stream" sparkle:edSignature="/g7Ij8MHFCOf1yWhwMvIT1c6LeIHbP9ZNuqxA3XgOyU8/DtlX4DyQ/wI/C1Cc2ct636FogAtK0CI2wyHhNlnBw==" length="2677530"/>
+<enclosure url="https://github.com/chimapp/smart-researcher/releases/download/v0.4.3/Smart-Researcher.zip" type="application/octet-stream" sparkle:edSignature="wlVvNvnzR11mqhSiTwRCIUj9sj2H0TVNZ4KFFtyf9mxCsQ2DXMZqwVZ6gRnP6WEQwEvp1E1oUaJQycDZU2vgAQ==" length="2678331"/>
 </item>
 </channel>
 </rss>
