@@ -463,6 +463,7 @@ extension Store {
             extraction.sha256.isEmpty ? "" : opened.sha256, keywords, author, foldedForMatching(keywords),
           ])
         try addPages(extraction.pages, labels: extraction.pageLabels, to: sourceID, keywords: keywords)
+        try updateRunningHeads(of: sourceID)
         for page in extraction.pagesToRecognize where (1...extraction.pages.count).contains(page) {
           let label = page <= extraction.pageLabels.count ? extraction.pageLabels[page - 1] : ""
           try run(
@@ -528,6 +529,7 @@ extension Store {
       INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title)
       VALUES(CAST(? AS INTEGER),?,?,?,?)
       """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords)])
+    try addStems(ofText: created, body: text, titleKeywords: keywords)
     try addSubjectCitations(in: text, textID: created, packs: packs)
     return (created, false)
   }
@@ -601,6 +603,9 @@ extension Store {
         progress.pagesRecognized += batch.count
         report(progress)
       }
+      try transaction {
+        for copy in copies { try updateRunningHeads(of: copy[2]) }
+      }
       try run(
         """
         UPDATE documents SET warning=CASE
@@ -672,6 +677,7 @@ extension Store {
       WHERE id IN (SELECT text_id FROM document_pages WHERE source_id=?)
       """, [sourceID])
     try refreshTitleKeywords(ofDocument: sourceID)
+    try updateRunningHeads(of: sourceID)
   }
 
   private func refreshTitleKeywords(ofDocument sourceID: String) throws {

@@ -93,6 +93,10 @@ For a literature request, search first. Check each chapter byline before attribu
 
 **Misread letter pairs.** Some fonts draw a pair such as "ti" or "tt" as one glyph and map it to an unrelated character, so a PDF stores "Continuity" as "ConXnuity"; the character differs by font. A PDF page with a capital or digit between lowercase letters is also read from its image. Each such word is replaced only when exactly one recognized word fits it with one to three letters in that place; words the image shows as written, such as GitHub, and words it does not confirm stay as they are. The rest of the page keeps its own text, and a corrected page is marked like a recognized one. In a test folder of 15 lecture PDFs, 994 such words became 347, about 300 of them real names, at about 0.4 seconds a checked page.
 
+**Word forms.** A keyword also finds other English forms of the word through a separate Porter-stem index, so "condition" finds "conditions". Pages with the exact form rank first and quoted phrases stay exact. Stemming can join unrelated words such as general and generate, which is why exact matches lead.
+
+**Running heads.** A line at the top or bottom of at least a quarter of a PDF's pages (five at least), or anywhere on half of them, is treated as a running head, with numbers ignored. A page matching a keyword only there ranks after the others, and excerpts leave such lines out; read_passage and verify_quote keep the page text verbatim. Slide titles carried over a few slides stay ordinary text.
+
 ## 4 · Data protection and reliability
 
 - **Permissions.** Read only the selected folder. Enforce canonical path and file identity checks, deny jumps outside the folder through shortcuts or symlinks, and reject executable content. The host's shell or file tools have independent permissions; keep the library out of the host's editable workspace. [MCP annotations alone cannot enforce access](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/).

@@ -33,7 +33,7 @@ private func referenceDescription(_ packs: [SubjectPack]) -> String {
 private func tools(packs: [SubjectPack]) -> [JSONObject] { [
   toolDefinition(
     "search_library",
-    "Search the user's academic folder: PDF, EPUB, Word, RTF, OpenDocument and text files. Use short keywords, matched across the text, filename, title and author; put exact phrases in double quotes. Optional filters: folder substring, author (unverified embedded author, title or filename) and "
+    "Search the user's academic folder: PDF, EPUB, Word, RTF, OpenDocument and text files. Use short keywords, matched across the text, filename, title and author; other forms of an English word (condition, conditions) also match, after exact matches, so there is no need to retry them. Put exact phrases in double quotes. Optional filters: folder substring, author (unverified embedded author, title or filename) and "
       + referenceDescription(packs) + ". Returns up to six ranked excerpts, preferring distinct works. When next_cursor is present, pass it as cursor with the same query for the next six, or narrow the query. pdf_page is the physical PDF page; unverified_page_label is the PDF's own label and may differ from the printed page. Files without fixed pages (EPUB, Word, text) give section, a numbered part of about a page, and chapter, the heading it falls under: cite the chapter or section, never a page number. recognized_from_scan means the text was read or corrected from a page image and may misread letters, so tell the researcher to check the page before quoting it. Use read_passage for full context before quoting.",
     [
       "query": stringSchema(maxLength: 160), "folder": stringSchema(maxLength: 120),

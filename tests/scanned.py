@@ -126,12 +126,14 @@ def upgrade_from_version_6(lab):
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
         db.execute("alter table document_pages drop column recognized")
         db.execute("drop table pages_to_recognize")
+        db.execute("drop table stem_search")
+        db.execute("alter table documents drop column running_heads")
         db.execute("update documents set warning='1 pages without text' where path='Scans/Mixed notes.pdf'")
         db.execute("update documents set warning='No text found · check scan' where path='Scans/Cover only.pdf'")
         db.execute("pragma user_version=6")
     lab.driver("open")
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 8
+        assert db.execute("pragma user_version").fetchone()[0] == 9
         rereads = {path for (path,) in db.execute("select path from documents where file_identity='' and sha256=''")}
     assert rereads == {"Scans/Mixed notes.pdf", "Scans/Cover only.pdf"}, rereads
     assert lab.driver("scan-pages", timeout=300) == "2 2"
@@ -159,10 +161,12 @@ def letter_pairs(lab):
         db.execute("""update text_search set body=? where rowid=
                       (select text_id from document_pages where source_id=? and page=1)""", (MISREAD, lecture))
         db.execute("update document_pages set recognized=0")
+        db.execute("drop table stem_search")
+        db.execute("alter table documents drop column running_heads")
         db.execute("pragma user_version=7")
     lab.driver("open")
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 8
+        assert db.execute("pragma user_version").fetchone()[0] == 9
         waiting = {page for (page,) in db.execute("select page from pages_to_recognize")}
     assert waiting == {1, 2}, waiting
     with sqlite3.connect(lab.profile / "library.sqlite") as db:

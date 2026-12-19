@@ -149,6 +149,32 @@ private func excerptShowingTerms(snippet: String, body: String, terms: [String])
   return excerpt(of: flattened, around: String(flattened[found]))
 }
 
+/// Finds a term, or for an English word another form of it, such as "condition" for "conditions".
+private func rangeOfWordForm(_ term: String, in text: String) -> Range<String.Index>? {
+  let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+  guard term.unicodeScalars.allSatisfy({ $0.isASCII }) else { return text.range(of: term, options: options) }
+  let sharedStart = term.count > 4 ? String(term.prefix(max(4, (term.count + 1) / 2))) : term
+  for wordStart in [term, sharedStart] {
+    if let found = text.range(of: "\\b" + NSRegularExpression.escapedPattern(for: wordStart),
+      options: options.union(.regularExpression)) { return found }
+  }
+  return nil
+}
+
+private func excerpt(of body: String, aroundAnyOf terms: [String]) -> String {
+  let flattened = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  guard let found = terms.lazy.compactMap({ rangeOfWordForm($0, in: flattened) }).first
+  else { return String(flattened.prefix(excerptRadius * 2)) }
+  return excerpt(of: flattened, around: String(flattened[found]))
+}
+
+private struct MatchedText {
+  let textID: String
+  let snippet: String
+  let body: String
+  let hasExactWords: Bool
+}
+
 private func validatedSourceID(_ sourceID: String) throws -> String {
   guard sourceID.count == 16, sourceID.allSatisfy(\.isHexDigit) else {
     throw LibraryError(.invalidSourceID)
@@ -234,15 +260,35 @@ extension Store {
       let referenceClause =
         references.isEmpty
         ? "" : "AND rowid IN (SELECT c.text_id FROM subject_citations c WHERE \(citationOverlap))"
-      candidates = try run(
+      let exactMatches = try run(
         """
         SELECT rowid, snippet(text_search,0,'','',' … ',52), body FROM text_search
         WHERE text_search MATCH \(matchExpression) \(referenceClause) \(restrictedToFolder("rowid"))
         ORDER BY bm25(text_search,1.0,0.12,1.0,0.12) LIMIT \(candidateLimit)
         """, parameters.values
-      ).map { row in
-        (textID: row[0], excerpt: excerptShowingTerms(snippet: row[1], body: row[2], terms: keywords + phrases.joined()))
+      ).map { MatchedText(textID: $0[0], snippet: $0[1], body: $0[2], hasExactWords: true) }
+      var wordFormMatches = [MatchedText]()
+      if exactMatches.count < candidateLimit, keywords.contains(where: { $0.unicodeScalars.allSatisfy(\.isASCII) }) {
+        // Placeholders are numbered, so these come after every one the exact search used.
+        let stemExpression = parameters.placeholder(
+          keywords.map { "\"" + $0 + "\"" }.joined(separator: " AND "))
+        let phraseClause =
+          phrases.isEmpty
+          ? "" : """
+            AND rowid IN (SELECT rowid FROM text_search WHERE text_search MATCH \(
+              parameters.placeholder(phrases.map(searchTerm(for:)).joined(separator: " AND "))))
+            """
+        wordFormMatches = try run(
+          """
+          SELECT rowid, (SELECT body FROM text_search t WHERE t.rowid=s.rowid) FROM stem_search s
+          WHERE stem_search MATCH \(stemExpression)
+              AND rowid NOT IN (SELECT rowid FROM text_search WHERE text_search MATCH \(matchExpression))
+              \(phraseClause) \(referenceClause) \(restrictedToFolder("rowid"))
+          ORDER BY bm25(stem_search,1.0,0.12) LIMIT \(candidateLimit - exactMatches.count)
+          """, parameters.values
+        ).map { MatchedText(textID: $0[0], snippet: "", body: $0[1], hasExactWords: false) }
       }
+      candidates = try rankedAboveRunningHeadMatches(exactMatches + wordFormMatches, terms: keywords + phrases.joined())
     }
 
     let lowercasedKeywords = (keywords + phrases.joined()).map { $0.lowercased() }
@@ -316,6 +362,39 @@ extension Store {
     result.moreResults = hasMore
     if hasMore && offset + hitsPerPage <= maxSearchOffset { result.nextOffset = offset + hitsPerPage }
     return result
+  }
+
+  /// Keeps the order, except that pages matching a term only in a running head go last.
+  /// Their excerpts leave running heads out.
+  private func rankedAboveRunningHeadMatches(_ matches: [MatchedText], terms: [String]) throws
+    -> [(textID: String, excerpt: String)]
+  {
+    var matchesInText = [(textID: String, excerpt: String)]()
+    var matchesOnlyInHeads = [(textID: String, excerpt: String)]()
+    for match in matches {
+      let heads = Set(
+        try run(
+          """
+          SELECT d.running_heads FROM document_pages p JOIN documents d ON d.source_id=p.source_id
+          WHERE p.text_id=CAST(? AS INTEGER) AND d.running_heads!='' LIMIT 1
+          """, [match.textID]
+        ).first?.first?.split(separator: "\n").map(String.init) ?? [])
+      guard !heads.isEmpty else {
+        let shown = match.hasExactWords
+          ? excerptShowingTerms(snippet: match.snippet, body: match.body, terms: terms)
+          : excerpt(of: match.body, aroundAnyOf: terms)
+        matchesInText.append((match.textID, shown))
+        continue
+      }
+      let text = textWithoutRunningHeads(match.body, heads: heads)
+      let headText = runningHeadText(match.body, heads: heads)
+      let onlyInHeads = terms.contains {
+        rangeOfWordForm($0, in: text) == nil && rangeOfWordForm($0, in: headText) != nil
+      }
+      let shown = (textID: match.textID, excerpt: excerpt(of: text, aroundAnyOf: terms))
+      if onlyInHeads { matchesOnlyInHeads.append(shown) } else { matchesInText.append(shown) }
+    }
+    return matchesInText + matchesOnlyInHeads
   }
 
   func page(_ sourceID: String, _ pageNumber: Int) throws -> Hit {

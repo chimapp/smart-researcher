@@ -59,10 +59,10 @@ site-screens: .build/bin/screens
 	SR_TEST_HOME="$(CURDIR)/.build/site-screens/profile" "$(SITE_SCREENS_APP)/Contents/MacOS/screens" site/screens --site
 
 .build/bin/mcp: $(LIB) Sources/MCP/main.swift Makefile | .build/bin
-	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/Retrieval.swift Sources/Library/QuoteMatching.swift Sources/Library/SearchFolding.swift Sources/Library/SubjectPacks.swift Sources/Library/ChapterAndVerse.swift Sources/Library/BiblePack.swift Sources/Library/IdentifierPack.swift Sources/MCP/main.swift -o $@
+	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/Retrieval.swift Sources/Library/QuoteMatching.swift Sources/Library/SearchFolding.swift Sources/Library/SubjectPacks.swift Sources/Library/ChapterAndVerse.swift Sources/Library/BiblePack.swift Sources/Library/IdentifierPack.swift Sources/MCP/main.swift -o $@
 
-.build/bin/reader: Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift Makefile | .build/bin
-	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift -o $@
+.build/bin/reader: Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift Makefile | .build/bin
+	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift -o $@
 
 .build/bin/driver: $(LIB) tests/Mac/main.swift Makefile | .build/bin
 	xcrun swiftc $(FLAGS) $(LIB) tests/Mac/main.swift -o $@

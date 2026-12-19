@@ -28,8 +28,9 @@ def write_pdf(path, pages, catalog="", annotations="", extra_objects=()):
     page_references = []
     page_objects = []
     for text in pages:
-        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        stream = f"BT /F1 12 Tf 72 700 Td ({escaped}) Tj ET".encode("latin-1")
+        lines = [line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") for line in text.split("\n")]
+        shown = " 0 -16 Td ".join(f"({line}) Tj" for line in lines)
+        stream = f"BT /F1 12 Tf 72 700 Td {shown} ET".encode("latin-1")
         content = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream)
         page = (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
                 f"/Contents {next_object_number + 1} 0 R {annotations} >>").encode()

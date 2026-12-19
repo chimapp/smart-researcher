@@ -15,6 +15,12 @@ BOOK = ["Fictional front matter of the lamp study.",
         "A closing note on oil and wick."]
 
 
+# Every page carries the atlas title, as a book's running head does; only page 3 mentions silence.
+ATLAS = [f"Atlas of Silent Rivers\n{text}\nPage {number}" for number, text in enumerate(
+    ["Fictional notes on the delta.", "Farmers read the silt.", "The silent valley floods each spring.",
+     "A ledger of mill wheels.", "Clay older than any record.", "Closing thoughts on bridges."], start=1)]
+
+
 def query_count(lab, sql):
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
         return db.execute(sql).fetchone()[0]
@@ -111,7 +117,7 @@ def pilot_upgrade(lab):
     assert json.loads((lab.profile / "settings.json").read_text())["path"] == str(root)
     assert lab.driver("scan") == "1"
     assert len(lab.search("upgrade")["matches"]) == 1
-    assert query_count(lab, "pragma user_version") == 8
+    assert query_count(lab, "pragma user_version") == 9
     print("PASS: pilot 0.2 index upgraded by rebuilding for the same folder; helper waits for the app")
 
 
@@ -346,6 +352,37 @@ def folded_scripts(lab):
     print("PASS: Chinese by character and phrase, unaccented Greek and unpointed Hebrew; English pages store no folded copy")
 
 
+def word_forms_and_running_heads(lab):
+    write_pdf(lab.library / "Atlas.pdf", ATLAS)
+    write_pdf(lab.library / "Levee.pdf", ["The condition of the old levee was poor."])
+    write_pdf(lab.library / "Floods.pdf", ["Flood conditions changed after the storm."])
+    lab.choose_and_scan()
+
+    def check():
+        silent = lab.search("silent")["matches"]
+        assert silent[0]["pdf_page"] == 3, silent
+        assert "Atlas" not in silent[0]["excerpt"] and "valley" in silent[0]["excerpt"], silent[0]
+        assert len(silent) == 6, "pages matching only in the running head still follow"
+        assert [m["filename"] for m in lab.search("condition")["matches"]] == ["Levee.pdf", "Floods.pdf"]
+        assert [m["filename"] for m in lab.search("conditions")["matches"]] == ["Floods.pdf", "Levee.pdf"]
+        assert not lab.search('"flood condition"')["matches"], "a quoted phrase stays exact"
+
+    check()
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        db.execute("drop table stem_search")
+        db.execute("alter table documents drop column running_heads")
+        db.execute("pragma user_version=8")
+    lab.driver("open")
+    assert query_count(lab, "pragma user_version") == 9
+    check()
+    (lab.library / "Floods.pdf").unlink()
+    lab.driver("scan")
+    assert query_count(lab, "select count(*) from stem_search where stem_search match 'condition'") == 1, \
+        "a removed file leaves no word stems behind"
+    print("PASS: other English word forms match after exact ones, running heads rank last and leave excerpts, "
+          "and an index from version 8 is upgraded in place")
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="quality 測試 ") as workspace:
         home = Path(workspace)
@@ -355,7 +392,8 @@ def main():
                            ("scripture", scripture_references),
                            ("identifiers", identifiers),
                            ("filters", filters_and_phrases),
-                           ("folding", folded_scripts)]:
+                           ("folding", folded_scripts),
+                           ("word forms", word_forms_and_running_heads)]:
             test(Lab(home / name))
 
 

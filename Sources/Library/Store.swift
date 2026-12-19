@@ -87,7 +87,7 @@ let switchedOnPacksKey = "subject_packs"
 
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 8
+  static let schemaVersion = 9
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -119,9 +119,10 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && (6...7).contains(version) {
+      if hasOutdatedSchema && (6...8).contains(version) {
         if version == 6 { try addPageRecognition() }
-        try queueMisreadLetterPairs()
+        if version <= 7 { try queueMisreadLetterPairs() }
+        try addWordFormsAndRunningHeads()
       }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
@@ -137,7 +138,7 @@ final class Store {
           source_id TEXT UNIQUE NOT NULL, path TEXT PRIMARY KEY, file_identity TEXT NOT NULL,
           title TEXT NOT NULL, page_count INTEGER NOT NULL, warning TEXT NOT NULL,
           sha256 TEXT NOT NULL, title_keywords TEXT NOT NULL, author TEXT NOT NULL,
-          attribution TEXT NOT NULL)
+          attribution TEXT NOT NULL, running_heads TEXT NOT NULL DEFAULT '')
       """)
     try run("CREATE INDEX IF NOT EXISTS documents_by_sha256 ON documents(sha256)")
     try run(
@@ -168,6 +169,7 @@ final class Store {
       """)
     try run("CREATE INDEX IF NOT EXISTS subject_citations_by_text ON subject_citations(text_id)")
     try createTextSearch()
+    try createStemSearch()
     try run("PRAGMA user_version=\(Store.schemaVersion)")
   }
 
@@ -210,6 +212,19 @@ final class Store {
       try run(
         "UPDATE documents SET warning=? WHERE warning='' AND source_id IN (SELECT source_id FROM pages_to_recognize)",
         [awaitingRecognitionWarning])
+      try run("PRAGMA user_version=8")
+    }
+  }
+
+  /// Version 8 matched exact word forms only and ranked running heads like any other text.
+  private func addWordFormsAndRunningHeads() throws {
+    try transaction {
+      try run("ALTER TABLE documents ADD COLUMN running_heads TEXT NOT NULL DEFAULT ''")
+      try createStemSearch()
+      try run("INSERT INTO stem_search(rowid,body,title_keywords) SELECT rowid,body,title_keywords FROM text_search")
+      for pdf in try run("SELECT source_id FROM documents WHERE lower(path) LIKE '%.pdf'") {
+        try updateRunningHeads(of: pdf[0])
+      }
       try run("PRAGMA user_version=\(Store.schemaVersion)")
     }
     hasOutdatedSchema = false
@@ -223,6 +238,46 @@ final class Store {
           body, title_keywords, folded_body, folded_title,
           tokenize='unicode61 remove_diacritics 2')
       """)
+  }
+
+  /// English word stems, so "condition" also finds "conditions". It stores no text, so a row
+  /// can only be removed by passing the text it was added with.
+  private func createStemSearch() throws {
+    try run(
+      """
+      CREATE VIRTUAL TABLE IF NOT EXISTS stem_search USING fts5(
+          body, title_keywords, content='', detail='column',
+          tokenize='porter unicode61 remove_diacritics 2')
+      """)
+  }
+
+  /// Caller holds a transaction.
+  func addStems(ofText textID: String, body: String, titleKeywords: String) throws {
+    try run(
+      "INSERT INTO stem_search(rowid,body,title_keywords) VALUES(CAST(? AS INTEGER),?,?)",
+      [textID, body, titleKeywords])
+  }
+
+  /// Caller holds a transaction. Call before the text leaves text_search.
+  func removeStems(ofText textID: String) throws {
+    try run(
+      """
+      INSERT INTO stem_search(stem_search,rowid,body,title_keywords)
+      SELECT 'delete',rowid,body,title_keywords FROM text_search WHERE rowid=CAST(? AS INTEGER)
+      """, [textID])
+  }
+
+  /// Caller holds a transaction. Only PDFs have printed pages that carry running heads.
+  func updateRunningHeads(of sourceID: String) throws {
+    let pages = try run(
+      """
+      SELECT t.body FROM document_pages p JOIN text_search t ON t.rowid=p.text_id
+      WHERE p.source_id=? ORDER BY p.page
+      """, [sourceID]
+    ).map { $0[0] }
+    try run(
+      "UPDATE documents SET running_heads=? WHERE source_id=? AND lower(path) LIKE '%.pdf'",
+      [runningHeads(inPages: pages).sorted().joined(separator: "\n"), sourceID])
   }
 
   static func openRepairingIfNeeded() throws -> Store {
@@ -354,7 +409,9 @@ final class Store {
     try transaction {
       // Deleting rows alone can leave old terms in the FTS shadow tables.
       try run("DROP TABLE text_search")
+      try run("DROP TABLE stem_search")
       try createTextSearch()
+      try createStemSearch()
       try run("DELETE FROM document_pages")
       try run("DELETE FROM pages_to_recognize")
       try run("DELETE FROM subject_citations")
@@ -401,6 +458,7 @@ final class Store {
       "SELECT use_count FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID]
     ).first?.first
     if useCount == "0" {
+      try removeStems(ofText: textID)
       try run("DELETE FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID])
       try run("DELETE FROM subject_citations WHERE text_id=CAST(? AS INTEGER)", [textID])
       try run("DELETE FROM page_texts WHERE id=CAST(? AS INTEGER)", [textID])
@@ -419,9 +477,12 @@ final class Store {
       """, [textID]
     ).map { $0[0] }
     let combined = String(keywords.joined(separator: " · ").prefix(2000))
+    try removeStems(ofText: textID)
     try run(
       "UPDATE text_search SET title_keywords=?, folded_title=? WHERE rowid=CAST(? AS INTEGER)",
       [combined, foldedIfNeeded(combined), textID])
+    let body = try run("SELECT body FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID]).first?.first ?? ""
+    try addStems(ofText: textID, body: body, titleKeywords: combined)
   }
 
   func coverage() throws -> JSONObject {
