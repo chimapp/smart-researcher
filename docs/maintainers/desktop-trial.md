@@ -10,7 +10,7 @@ Use a logged-in Apple silicon Mac and a disposable user profile or a consenting 
 
 | Prompt | Expected observation |
 |---|---|
-| Search my library for shepherd. Read one matching page. Give the source ID, PDF page and exact sentence. | Packaged search and read. One Psalm 23 work, page 2. Verify against the original in the companion. |
+| Search my Academic Folder for shepherd. Read one matching page. Give the source ID, PDF page and exact sentence. | Packaged search and read. One Psalm 23 work, page 2. Verify against the original in the companion. |
 | Read the other author. How do they differ? | A fresh read from another folder. Daily provision versus a royal title. Naming the king would be an inference. |
 | Check that second quotation against the original and revise my paragraph to present both views. | Actual quote verification. Two distinct references retained. |
 | Find Babylon in this library. | A new search returns zero hits. No invented quotation. |

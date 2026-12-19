@@ -43,7 +43,7 @@ You only do this once. The [guide](https://chimapp.github.io/smart-researcher/ge
 
 The [guide](docs/mac-quick-start.pdf) shows every step with pictures: choose your academic folder, connect ChatGPT with the app's **Copy** buttons, then ask in a new chat, for example:
 
-> Search my library for two views on [your topic]. Quote each with author, title and page or chapter.
+> Search my Academic Folder for two views on [your topic]. Quote each with author, title and page or chapter.
 
 To uninstall, delete `smart_researcher` in ChatGPT under **Settings → Plugins → MCPs**, then choose **Smart Researcher → Uninstall Smart Researcher…**. It removes everything it saved and moves itself to the Trash. Your files are never touched.
 

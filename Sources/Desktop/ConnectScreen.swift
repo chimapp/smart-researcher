@@ -61,7 +61,7 @@ struct ConnectScreen: View {
         }.padding(.leading, 44)
         Divider()
         step(6, text("Start a new chat and ask:", "開新對話並輸入："),
-             detail: text("“Search my library for …”", "「搜尋我的資料庫：⋯」")) { EmptyView() }
+             detail: text("“Search my Academic Folder for …”", "「搜尋我的學術資料夾：⋯」")) { EmptyView() }
       }
       connectionStatus
     }
@@ -129,15 +129,15 @@ struct ConnectScreen: View {
 
   @ViewBuilder private var chatGPTUse: some View {
     if let lastToolRequest = model.lastToolRequest {
-      Label(text("ChatGPT last searched your library \(lastUsedPhrase(lastToolRequest)).",
-                 "ChatGPT 上次搜尋你的資料庫：\(lastUsedPhrase(lastToolRequest))。"),
+      Label(text("ChatGPT last searched your Academic Folder \(lastUsedPhrase(lastToolRequest)).",
+                 "ChatGPT 上次搜尋你的學術資料夾：\(lastUsedPhrase(lastToolRequest))。"),
             systemImage: "checkmark.circle.fill").foregroundStyle(Palette.accent)
     } else if model.hasConnectedChatGPT {
-      Label(text("Connected. ChatGPT has searched your library.", "已連接，ChatGPT 已搜尋過你的資料庫。"),
+      Label(text("Connected. ChatGPT has searched your Academic Folder.", "已連接，ChatGPT 已搜尋過你的學術資料夾。"),
             systemImage: "checkmark.circle.fill").foregroundStyle(Palette.accent)
     } else {
-      Label(text("ChatGPT hasn’t searched your library yet. If it doesn’t, quit ChatGPT and open it again.",
-                 "ChatGPT 尚未搜尋你的資料庫。如果一直沒有，請結束 ChatGPT 後重新開啟。"),
+      Label(text("ChatGPT hasn’t searched your Academic Folder yet. If it doesn’t, quit ChatGPT and open it again.",
+                 "ChatGPT 尚未搜尋你的學術資料夾。如果一直沒有，請結束 ChatGPT 後重新開啟。"),
             systemImage: "circle.dashed").foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }
