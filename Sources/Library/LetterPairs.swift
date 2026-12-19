@@ -9,31 +9,31 @@ private func oddCharacterOffsets(in word: [Character]) -> [Int] {
   return (1..<(word.count - 1)).filter { offset in
     let character = word[offset]
     return character.isASCII && (character.isUppercase || character.isNumber)
-      && isLowercaseLetter(word[offset - 1]) && isLowercaseLetter(word[offset + 1])
+      && isLowercaseASCIILetter(word[offset - 1]) && isLowercaseASCIILetter(word[offset + 1])
   }
 }
 
-private func isLowercaseLetter(_ character: Character) -> Bool {
+private func isLowercaseASCIILetter(_ character: Character) -> Bool {
   character.isASCII && character.isLowercase
 }
 
 /// Runs of ASCII letters and digits.
 private func wordRanges(in text: String) -> [Range<String.Index>] {
   var ranges = [Range<String.Index>]()
-  var start: String.Index?
+  var currentWordStart: String.Index?
   for index in text.indices {
     let isWordCharacter = text[index].isASCII && (text[index].isLetter || text[index].isNumber)
-    if isWordCharacter, start == nil { start = index }
-    if !isWordCharacter, let wordStart = start {
+    if isWordCharacter, currentWordStart == nil { currentWordStart = index }
+    if !isWordCharacter, let wordStart = currentWordStart {
       ranges.append(wordStart..<index)
-      start = nil
+      currentWordStart = nil
     }
   }
-  if let start { ranges.append(start..<text.endIndex) }
+  if let currentWordStart { ranges.append(currentWordStart..<text.endIndex) }
   return ranges
 }
 
-func hasMisreadLetterPairs(_ text: String) -> Bool {
+func mayHaveMisreadLetterPairs(_ text: String) -> Bool {
   wordRanges(in: text).contains { !oddCharacterOffsets(in: Array(text[$0])).isEmpty }
 }
 

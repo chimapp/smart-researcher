@@ -49,7 +49,7 @@ func extractPDF(_ bytes: Data) -> Extraction {
         .trimmingCharacters(in: .whitespacesAndNewlines)
     }
     if hasBrokenText(text) { text = "" }
-    if usefulCharacterCount(text) < minimumPageCharacters || hasMisreadLetterPairs(text) {
+    if usefulCharacterCount(text) < minimumPageCharacters || mayHaveMisreadLetterPairs(text) {
       pagesToRecognize.append(pageIndex + 1)
     }
     totalTextBytes += text.utf8.count

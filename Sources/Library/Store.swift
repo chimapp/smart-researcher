@@ -202,7 +202,7 @@ final class Store {
           SELECT p.page, p.page_label, t.body FROM document_pages p JOIN text_search t ON t.rowid=p.text_id
           WHERE p.source_id=? AND p.recognized=0
           """, [pdf[0]])
-        for page in pages where hasMisreadLetterPairs(page[2]) {
+        for page in pages where mayHaveMisreadLetterPairs(page[2]) {
           try run(
             "INSERT OR IGNORE INTO pages_to_recognize VALUES(?,CAST(? AS INTEGER),?)", [pdf[0], page[0], page[1]])
         }
@@ -450,7 +450,6 @@ final class Store {
   }
 }
 
-/// File types the reader turns into searchable text.
 enum DocumentFormat: String, CaseIterable, Sendable {
   case pdf, epub, docx, doc, rtf, odt, txt
 
@@ -479,6 +478,9 @@ let maxPagesPerRecognition = 12
 
 /// Fewer characters than this may be a scan with a stray page number, so the page is also recognized.
 let minimumPageCharacters = 20
+
+/// State key: pages read from their image before the current round was paused.
+let pagesReadEarlierKey = "pagesReadEarlier"
 
 func usefulCharacterCount(_ text: String) -> Int {
   text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
@@ -565,6 +567,6 @@ struct Extraction: Codable {
   var embeddedAuthor = ""
   var warning = ""
   var sha256 = ""
-  /// Physical PDF pages without usable text, to be read from their image.
+  /// Physical page numbers, not the PDF's own labels.
   var pagesToRecognize: [Int] = []
 }

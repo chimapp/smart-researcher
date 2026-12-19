@@ -3,12 +3,12 @@ import Foundation
 
 @main
 struct AppTrial {
-  @MainActor static func waitUntil(_ condition: () -> Bool) async throws {
+  @MainActor static func waitUntil(line: Int = #line, _ condition: () -> Bool) async throws {
     for _ in 0..<200 {
       if condition() { return }
       try await Task.sleep(nanoseconds: 50_000_000)
     }
-    throw LibraryError(.unexpected, "Timed out waiting for the app")
+    throw LibraryError(.unexpected, "Timed out waiting for the app at line \(line)")
   }
 
   @MainActor static func main() async throws {
@@ -32,7 +32,7 @@ struct AppTrial {
       library.searchableFiles == 3 && library.problem == nil, library.problem?.errorDescription ?? "")
     library.find("soil", page: 1)
     try await waitUntil { library.hasSearched }
-    let citation = library.hits[0]
+    var citation = library.hits[0]
     library.showPreview(citation)
     precondition(library.preview?.document?.pageCount == 2)
 
@@ -83,17 +83,23 @@ struct AppTrial {
     picture.endPDFPage()
     picture.closePDF()
     relaunched.longWorkThreshold = 0.3
-    relaunched.scan(trigger: .user)
+    // Choosing the folder again approves its files, but not pages whose reading time was unknown then.
+    relaunched.chooseFolder(folder)
     try await waitUntil { !relaunched.isBusy }
     precondition(
-      relaunched.pendingReading?.count == 0 && relaunched.pendingReading?.scannedPages == 1
-        && relaunched.searchableFiles == 3, "a new file is read at once while its scanned page waits for consent")
+      relaunched.pendingReading?.count == 0 && (relaunched.pendingReading?.pagesToRecognize ?? 0) > 0
+        && relaunched.searchableFiles == 3 && !relaunched.fileWarnings.contains { $0.path == "Picture.pdf" },
+      "a new file is read at once; its waiting page asks for consent and is not listed as unsearchable")
     relaunched.startPendingReading()
     try await waitUntil { !relaunched.isBusy }
     precondition(
       relaunched.pendingReading == nil && relaunched.scanStatus == "ready"
         && relaunched.fileWarnings.contains { $0.message == noTextWarning }, "a picture-only page is reported as such")
     try FileManager.default.removeItem(at: folder.appendingPathComponent("Picture.pdf"))
+    // Choosing the folder rebuilt the index, which gives every file a new source ID.
+    relaunched.find("soil", page: 1)
+    try await waitUntil { relaunched.hasSearched }
+    citation = relaunched.hits[0]
     relaunched.longWorkThreshold = 0
     relaunched.requestSubjectPack(biblePack.id, on: true)
     precondition(

@@ -476,7 +476,7 @@ extension Store {
     _ = try selectedFolder()
     try setValue(ISO8601DateFormatter().string(from: Date()), for: "lastScan")
 
-    // Scanned pages are approved on their own, so waiting pages never hold back new files.
+    // Pages read from their image are approved on their own, so they never hold back new files.
     let waitingPages = try pagesWaitingForRecognition()
     if waitingPages > 0 {
       var request = progress
@@ -489,7 +489,10 @@ extension Store {
         throw ReadingNeedsApproval(progress: request)
       }
     }
-    progress.pagesToRecognize = waitingPages
+    // After a pause the count keeps the pages already read, so it does not look like starting over.
+    let pagesReadEarlier = waitingPages > 0 ? Int(try value(for: pagesReadEarlierKey)) ?? 0 : 0
+    progress.pagesRecognized = pagesReadEarlier
+    progress.pagesToRecognize = pagesReadEarlier + waitingPages
     if waitingPages > 0 {
       try recognizeWaitingPages(in: folder, reader: reader, progress: &progress, isCancelled: isCancelled, report: report)
     }
@@ -554,7 +557,6 @@ extension Store {
     report: (ScanProgress) -> Void
   ) throws {
     progress.isRecognizing = true
-    progress.pagesRecognized = 0
     report(progress)
     let works = try run(
       """
@@ -594,6 +596,7 @@ extension Store {
               try storeRecognizedText(textByPage[page] ?? "", page: page, sourceID: copy[2], packs: packs)
             }
           }
+          try setValue(String(progress.pagesRecognized + batch.count), for: pagesReadEarlierKey)
         }
         progress.pagesRecognized += batch.count
         report(progress)
@@ -607,6 +610,7 @@ extension Store {
         WHERE sha256=?3 AND warning IN (?1, ?2, '')
         """, [awaitingRecognitionWarning, noTextWarning, sha256])
     }
+    try setValue("0", for: pagesReadEarlierKey)
     progress.isRecognizing = false
     progress.currentFile = ""
   }

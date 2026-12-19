@@ -86,7 +86,7 @@ private final class LockedData: @unchecked Sendable {
 struct ReadingEstimate: Identifiable {
   let id = UUID()
   let count: Int
-  var scannedPages = 0
+  var pagesToRecognize = 0
   let seconds: TimeInterval
 }
 
@@ -111,8 +111,8 @@ private let secondsToFindReferencesPerPage: TimeInterval = 0.0005
 private let secondsToRecognizePage: TimeInterval = 0.5
 
 /// Rough cost of PDFKit extraction on an M1, corrected by what this Mac actually measures.
-func estimatedReadingSeconds(count: Int, bytes: Int64, scannedPages: Int = 0, speedFactor: Double) -> TimeInterval {
-  (Double(count) * 0.1 + Double(bytes) / 1_048_576 * 0.05 + Double(scannedPages) * secondsToRecognizePage)
+func estimatedReadingSeconds(count: Int, bytes: Int64, pagesToRecognize: Int = 0, speedFactor: Double) -> TimeInterval {
+  (Double(count) * 0.1 + Double(bytes) / 1_048_576 * 0.05 + Double(pagesToRecognize) * secondsToRecognizePage)
     * speedFactor
 }
 
@@ -136,6 +136,8 @@ final class LibraryModel: ObservableObject {
   @Published var progress = ScanProgress()
   @Published var readingStartedAt: Date?
   @Published var recognitionStartedAt: Date?
+  /// Pages read before a pause do not count toward the reading speed.
+  var pagesReadBeforeResuming = 0
   @Published var activity: BackgroundActivity?
   @Published var indexBytes: Int64 = 0
   @Published var pausedUntil: Date?
@@ -161,7 +163,9 @@ final class LibraryModel: ObservableObject {
   @Published var preview: Preview?
   private var activeScan: ScanCancellation?
   private var nextScan = Date.distantPast
-  private var readingApproved = false
+  private var filesApproved = false
+  /// Pages read from their image are approved on their own: how many is known only after the files are read.
+  private var pagesApproved = false
   private var latestRequest = UUID()
   private let reader: URL
   var hasFolder: Bool { !folderPath.isEmpty }
@@ -170,15 +174,15 @@ final class LibraryModel: ObservableObject {
   }
   var isBusy: Bool { activity != nil || isScanning || switchingPack != nil }
 
-  /// Nil until enough files have been read to estimate the rest.
+  /// Nil until enough has been read to estimate the rest.
   var secondsRemaining: TimeInterval? {
     if progress.isRecognizing {
-      guard let recognitionStartedAt, progress.pagesRecognized > 0,
-        progress.pagesToRecognize > progress.pagesRecognized
+      let pagesReadNow = progress.pagesRecognized - pagesReadBeforeResuming
+      guard let recognitionStartedAt, pagesReadNow > 0, progress.pagesToRecognize > progress.pagesRecognized
       else { return nil }
       let elapsed = Date().timeIntervalSince(recognitionStartedAt)
       guard elapsed > 5 else { return nil }
-      return elapsed / Double(progress.pagesRecognized) * Double(progress.pagesToRecognize - progress.pagesRecognized)
+      return elapsed / Double(pagesReadNow) * Double(progress.pagesToRecognize - progress.pagesRecognized)
     }
     guard let readingStartedAt, progress.parsed >= 3, progress.needsReading > progress.parsed else {
       return nil
@@ -226,10 +230,10 @@ final class LibraryModel: ObservableObject {
     return stored > 0 ? stored : 1
   }
 
-  func estimate(count: Int, bytes: Int64, scannedPages: Int = 0) -> ReadingEstimate {
+  func estimate(count: Int, bytes: Int64, pagesToRecognize: Int = 0) -> ReadingEstimate {
     ReadingEstimate(
-      count: count, scannedPages: scannedPages,
-      seconds: estimatedReadingSeconds(count: count, bytes: bytes, scannedPages: scannedPages, speedFactor: speedFactor))
+      count: count, pagesToRecognize: pagesToRecognize,
+      seconds: estimatedReadingSeconds(count: count, bytes: bytes, pagesToRecognize: pagesToRecognize, speedFactor: speedFactor))
   }
 
   /// Learns from file reading only; page recognition speed does not depend on file size.
@@ -309,7 +313,8 @@ final class LibraryModel: ObservableObject {
   }
 
   func repairIndex() {
-    readingApproved = true
+    filesApproved = true
+    pagesApproved = false
     runInBackground(.repairingIndex, retryFailed: true, trigger: .user) { _ = try Store.rebuildIndex() }
   }
 
@@ -350,7 +355,8 @@ final class LibraryModel: ObservableObject {
   }
 
   func startPendingReading() {
-    readingApproved = true
+    filesApproved = true
+    pagesApproved = true
     pendingReading = nil
     scan(trigger: .user)
   }
@@ -361,8 +367,9 @@ final class LibraryModel: ObservableObject {
     let coverage = try store.coverage()
     totalFiles = coverage["total_files"] as? Int ?? 0
     searchableFiles = coverage["searchable_files"] as? Int ?? 0
+    // Waiting pages are shown as work to start, not as files that cannot be searched.
     fileWarnings = try store.run(
-      "SELECT path, warning FROM documents WHERE warning!='' ORDER BY path"
+      "SELECT path, warning FROM documents WHERE warning NOT IN ('', ?) ORDER BY path", [awaitingRecognitionWarning]
     ).map { FileWarning(path: $0[0], message: $0[1]) }
     lastScan = ISO8601DateFormatter().date(from: try store.value(for: "lastScan"))
     scanStatus = try store.scanStatus()
@@ -388,7 +395,8 @@ final class LibraryModel: ObservableObject {
 
   /// Nil forgets the library.
   func chooseFolder(_ folder: URL?) {
-    readingApproved = folder != nil
+    filesApproved = folder != nil
+    pagesApproved = false
     pendingReading = nil
     checkOutcome = nil
     runInBackground(folder == nil ? .forgettingLibrary : .preparingFolder, trigger: .user) {
@@ -407,7 +415,8 @@ final class LibraryModel: ObservableObject {
   func pauseScan() { activeScan?.cancel() }
 
   func continueReading() {
-    readingApproved = true
+    filesApproved = true
+    pagesApproved = true
     scan(trigger: .user)
   }
 
@@ -424,7 +433,8 @@ final class LibraryModel: ObservableObject {
     if trigger == .user { checkOutcome = nil }
     problem = nil
     let reader = reader
-    let approved = readingApproved
+    let filesWereApproved = filesApproved
+    let pagesWereApproved = pagesApproved
     let threshold = longWorkThreshold
     let factor = speedFactor
     let startedAt = Date()
@@ -434,9 +444,9 @@ final class LibraryModel: ObservableObject {
           let final = try Store(writable: true).scan(
             reader: reader, retryFailed: retryFailed, isCancelled: { cancellation.isCancelled },
             approveReading: { found in
-              approved
+              (found.pagesToRecognize > 0 ? pagesWereApproved : filesWereApproved)
                 || estimatedReadingSeconds(
-                  count: found.needsReading, bytes: found.bytesToRead, scannedPages: found.pagesToRecognize,
+                  count: found.needsReading, bytes: found.bytesToRead, pagesToRecognize: found.pagesToRecognize,
                   speedFactor: factor) <= threshold
             }
           ) { update in
@@ -445,7 +455,10 @@ final class LibraryModel: ObservableObject {
               if !update.isFindingFiles && update.needsReading > 0 && self.readingStartedAt == nil {
                 self.readingStartedAt = Date()
               }
-              if update.isRecognizing && self.recognitionStartedAt == nil { self.recognitionStartedAt = Date() }
+              if update.isRecognizing && self.recognitionStartedAt == nil {
+                self.recognitionStartedAt = Date()
+                self.pagesReadBeforeResuming = update.pagesRecognized
+              }
               self.progress = update
             }
           }
@@ -468,11 +481,12 @@ final class LibraryModel: ObservableObject {
       switch end {
       case .finished(let final):
         if let readingStartedAt { learnSpeed(from: final, elapsed: Date().timeIntervalSince(readingStartedAt)) }
-        readingApproved = false
+        filesApproved = false
+        pagesApproved = false
         pendingReading = nil
         if trigger == .user || final.needsReading > 0 { showOutcome(of: final) }
       case .needsApproval(let found):
-        let waiting = estimate(count: found.needsReading, bytes: found.bytesToRead, scannedPages: found.pagesToRecognize)
+        let waiting = estimate(count: found.needsReading, bytes: found.bytesToRead, pagesToRecognize: found.pagesToRecognize)
         pendingReading = waiting
         if trigger == .user { readingToConfirm = waiting }
       case .cancelled, .failed:

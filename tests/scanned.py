@@ -165,10 +165,14 @@ def letter_pairs(lab):
         assert db.execute("pragma user_version").fetchone()[0] == 8
         waiting = {page for (page,) in db.execute("select page from pages_to_recognize")}
     assert waiting == {1, 2}, waiting
-    assert lab.driver("scan-pages", timeout=300) == "0 2"
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        db.execute("insert or replace into state values('pagesReadEarlier', '5')")
+    assert lab.driver("scan-pages", timeout=300) == "0 7", "a paused round counts the pages it already read"
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        assert db.execute("select value from state where key='pagesReadEarlier'").fetchone()[0] == "0"
     assert lab.invoke("read_passage", source_id=lecture, page=1)["text"] == SHOWN
     print("PASS: letters a font stored wrongly are corrected from the page image, names are kept, "
-          "and an index from version 7 checks its pages")
+          "an index from version 7 checks its pages, and a paused count resumes")
 
 
 def main():

@@ -58,8 +58,6 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
     text("Scanned pages only, no text to search", "只有掃描圖片，沒有可搜尋的文字")
   case "Locked or copying restricted":
     text("Protected by the publisher", "受出版商保護")
-  case awaitingRecognitionWarning:
-    text("Page images not read yet", "頁面圖像尚未讀取")
   case notDownloadedWarning:
     text("Not downloaded to this Mac", "尚未下載到這部 Mac")
   case unreadableWarning:
@@ -165,19 +163,18 @@ func fileCount(_ count: Int, _ text: Localizer) -> String {
   count == 1 ? text("1 file", "1 個檔案") : text("\(count) files", "\(count) 個檔案")
 }
 
-/// Scanned pages, and pages whose stored letters are wrong, are read from their image.
-func pageImageCount(_ count: Int, _ text: Localizer) -> String {
-  count == 1 ? text("1 page image", "1 個頁面圖像") : text("\(count) page images", "\(count) 個頁面圖像")
+func pageCount(_ count: Int, _ text: Localizer) -> String {
+  count == 1 ? text("1 page", "1 頁") : text("\(count) pages", "\(count) 頁")
 }
 
-/// Files, page images, or both, for the question before reading.
+/// Files, pages, or both, for the question before reading.
 func readingAmount(_ estimate: ReadingEstimate, _ text: Localizer) -> String {
-  switch (estimate.count, estimate.scannedPages) {
+  switch (estimate.count, estimate.pagesToRecognize) {
   case (_, 0): fileCount(estimate.count, text)
-  case (0, let pages): pageImageCount(pages, text)
+  case (0, let pages): pageCount(pages, text)
   case (let files, let pages):
-    text("\(fileCount(files, text)) and \(pageImageCount(pages, text))",
-         "\(fileCount(files, text))和\(pageImageCount(pages, text))")
+    text("\(fileCount(files, text)) and \(pageCount(pages, text))",
+         "\(fileCount(files, text))和\(pageCount(pages, text))")
   }
 }
 

@@ -87,8 +87,8 @@ func run() async throws {
     isFindingFiles: false, checked: 402, total: 402, parsed: 402, needsReading: 402,
     currentFile: "Fictional scanned lectures.pdf", isRecognizing: true, pagesToRecognize: 860, pagesRecognized: 216)
   model.recognitionStartedAt = Date().addingTimeInterval(-90)
-  try window("03-reading-scanned-pages")
-  try window("03-reading-scanned-pages-zh", chinese: true)
+  try window("03-reading-pages")
+  try window("03-reading-pages-zh", chinese: true)
   model.recognitionStartedAt = nil
 
   model.isScanning = false
@@ -100,10 +100,10 @@ func run() async throws {
   model.pendingReading = ReadingEstimate(count: 1250, seconds: 840)
   try window("04-waiting-for-consent")
   try window("04-waiting-for-consent-zh", chinese: true)
-  model.pendingReading = ReadingEstimate(count: 0, scannedPages: 860, seconds: 430)
-  try window("04-waiting-for-scanned-pages")
-  model.pendingReading = ReadingEstimate(count: 12, scannedPages: 860, seconds: 450)
-  try window("04-waiting-for-files-and-scanned-pages-zh", chinese: true)
+  model.pendingReading = ReadingEstimate(count: 0, pagesToRecognize: 860, seconds: 430)
+  try window("04-waiting-for-pages")
+  model.pendingReading = ReadingEstimate(count: 12, pagesToRecognize: 860, seconds: 450)
+  try window("04-waiting-for-files-and-pages-zh", chinese: true)
   model.pendingReading = nil
 
   model.checkOutcome = CheckOutcome(added: 0, changed: 0, removed: 0)
@@ -114,7 +114,6 @@ func run() async throws {
 
   model.fileWarnings = [
     FileWarning(path: "Shelf 1/Scanned lecture notes.pdf", message: noTextWarning),
-    FileWarning(path: "Shelf 1/Scanned seminar.pdf", message: awaitingRecognitionWarning),
     FileWarning(path: "Shelf 2/Publisher edition.epub", message: "Locked or copying restricted"),
     FileWarning(path: "Shelf 3/Online only.pdf", message: notDownloadedWarning),
     FileWarning(path: "Shelf 4/Field guide.mobi", message: kindleWarning),
