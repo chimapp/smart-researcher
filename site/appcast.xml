@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<channel>
+<title>Smart Researcher</title>
+<item>
+<title>Version 0.3.0</title>
+<sparkle:version>3</sparkle:version>
+<sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
+<sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+<enclosure url="https://github.com/chimapp/smart-researcher/releases/download/v0.3.0/Smart-Researcher.zip" type="application/octet-stream" sparkle:edSignature="lTwiapOHAVTUQ1YVF5Q9ajaWTrk3fcOiq1EDklsLiQBa9Gxz7Z4XWIDbYi/+KBpVbxwVpQsHUsooVWQhFJ8GDg==" length="2512130"/>
+</item>
+</channel>
+</rss>
