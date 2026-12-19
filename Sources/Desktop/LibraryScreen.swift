@@ -95,8 +95,8 @@ struct LibraryScreen: View {
       HStack {
         Text(
           text(
-            "Reading scanned pages · \(progress.pagesRecognized) of \(progress.pagesToRecognize)",
-            "正在讀取掃描頁面 · \(progress.pagesRecognized) / \(progress.pagesToRecognize)"))
+            "Reading page images · \(progress.pagesRecognized) of \(progress.pagesToRecognize)",
+            "正在讀取頁面圖像 · \(progress.pagesRecognized) / \(progress.pagesToRecognize)"))
         if let seconds = model.secondsRemaining {
           Text("· " + text("\(durationPhrase(seconds, text)) left", "剩\(durationPhrase(seconds, text))"))
             .foregroundStyle(.secondary)

@@ -49,7 +49,9 @@ func extractPDF(_ bytes: Data) -> Extraction {
         .trimmingCharacters(in: .whitespacesAndNewlines)
     }
     if hasBrokenText(text) { text = "" }
-    if usefulCharacterCount(text) < minimumPageCharacters { pagesToRecognize.append(pageIndex + 1) }
+    if usefulCharacterCount(text) < minimumPageCharacters || hasMisreadLetterPairs(text) {
+      pagesToRecognize.append(pageIndex + 1)
+    }
     totalTextBytes += text.utf8.count
     guard totalTextBytes <= maxTextBytes else { return Extraction(warning: "Text limit exceeded") }
     pages.append(text)
@@ -64,9 +66,6 @@ func extractPDF(_ bytes: Data) -> Extraction {
     pages: pages, pageLabels: pageLabels, embeddedTitle: metadata(.titleAttribute),
     embeddedAuthor: metadata(.authorAttribute), pagesToRecognize: pagesToRecognize)
 }
-
-/// Fewer characters than this may be a scan with a stray page number, so the page is also recognized.
-let minimumPageCharacters = 20
 
 /// Fonts without a character map give private-use or replacement characters instead of words.
 func hasBrokenText(_ text: String) -> Bool {

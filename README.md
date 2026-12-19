@@ -49,7 +49,7 @@ To uninstall, delete `smart_researcher` in ChatGPT under **Settings → Plugins 
 
 ## How it works
 
-- **Reads** the chosen folder with PDFKit in a separate process and keeps a SQLite FTS5 index in your Application Support folder, readable only by you. Scanned pages are read with Apple's on-device text recognition, and results from them are marked so ChatGPT asks you to check the page.
+- **Reads** the chosen folder with PDFKit in a separate process and keeps a SQLite FTS5 index in your Application Support folder, readable only by you. Scanned pages, and words a PDF's font stored with the wrong letters, are read with Apple's on-device text recognition, and results from them are marked so ChatGPT asks you to check the page.
 - **Connects** through a local MCP helper that ChatGPT for desktop starts over STDIO. It offers three read-only tools: `search_library`, `read_passage` and `verify_quote`. There is no server, account or remote search service.
 - **Cites** the same file revision and physical page it read. Printed page numbers are never guessed.
 - **Updates** with [Sparkle](https://sparkle-project.org), signed with the project's own key.

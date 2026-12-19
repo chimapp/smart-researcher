@@ -611,7 +611,8 @@ extension Store {
     progress.currentFile = ""
   }
 
-  /// Caller holds a transaction. Keeps a page's own text when it says more than the recognized text.
+  /// Caller holds a transaction. A page with its own text only gets misread letters corrected;
+  /// a page without is replaced when the recognized text says more.
   private func storeRecognizedText(_ text: String, page: Int, sourceID: String, packs: [SubjectPack]) throws {
     guard
       let label = try run(
@@ -625,13 +626,21 @@ extension Store {
       WHERE p.source_id=? AND p.page=CAST(? AS INTEGER)
       """, [sourceID, String(page)]
     ).first
-    guard usefulCharacterCount(text) > usefulCharacterCount(existing?[1] ?? "") else { return }
+    let ownText = existing?[1] ?? ""
+    let replacement: String
+    if usefulCharacterCount(ownText) >= minimumPageCharacters {
+      replacement = correctingLetterPairs(in: ownText, recognizedText: text)
+      guard replacement != ownText else { return }
+    } else {
+      guard usefulCharacterCount(text) > usefulCharacterCount(ownText) else { return }
+      replacement = text
+    }
     if let existing {
       try run("DELETE FROM document_pages WHERE source_id=? AND page=CAST(? AS INTEGER)", [sourceID, String(page)])
       try releaseText(existing[0])
     }
     let keywords = try run("SELECT title_keywords FROM documents WHERE source_id=?", [sourceID]).first?.first ?? ""
-    let stored = try storedText(text, keywords: keywords, packs: packs)
+    let stored = try storedText(replacement, keywords: keywords, packs: packs)
     try addPage(page, textID: stored.id, label: label, to: sourceID, recognized: true)
     if stored.isShared { try refreshTitleKeywords(ofText: stored.id) }
   }

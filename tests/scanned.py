@@ -28,6 +28,14 @@ SCANS = {
     "Scans/Two columns.pdf": [{"columns": [LEFT_COLUMN, RIGHT_COLUMN]}],
     "Scans/Cover only.pdf": [{"columns": []}],
 }
+# A font that draws "ti" and "tt" as one glyph can store it as an unrelated character.
+SHOWN = ("Context engineering keeps continuity across long sessions.\n"
+         "Optimization conditions are listed at https and in the GitHub archive.")
+MISREAD = ("Context engineering keeps conXnuity across long sessions.\n"
+           "OpYmizaYon condiYons are listed at h4ps and in the GitHub archive.")
+NAMES = "The GitHub and JavaScript archives describe fictional rivers in detail."
+LETTER_PAIRS = {"Slides/Lecture.pdf": [{"columns": [SHOWN], "misreadText": MISREAD},
+                                       {"columns": [NAMES], "misreadText": NAMES}]}
 # Measured minimums: Chinese is recognized less reliably than English.
 MINIMUM_RECALL = {"Scans/River Deltas.pdf": 0.95, "Scans/河口研究.pdf": 0.85, "Scans/Mixed notes.pdf": 0.85,
                   "Scans/Two columns.pdf": 0.95}
@@ -123,7 +131,7 @@ def upgrade_from_version_6(lab):
         db.execute("pragma user_version=6")
     lab.driver("open")
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 7
+        assert db.execute("pragma user_version").fetchone()[0] == 8
         rereads = {path for (path,) in db.execute("select path from documents where file_identity='' and sha256=''")}
     assert rereads == {"Scans/Mixed notes.pdf", "Scans/Cover only.pdf"}, rereads
     assert lab.driver("scan-pages", timeout=300) == "2 2"
@@ -131,11 +139,44 @@ def upgrade_from_version_6(lab):
     print("PASS: an index from version 6 is upgraded in place and its scanned files are read again")
 
 
+def letter_pairs(lab):
+    subprocess.run([DRIVER, "write-scans", lab.library], env=lab.env, input=json.dumps(LETTER_PAIRS), text=True,
+                   check=True, timeout=60)
+    lab.driver("select")
+    assert lab.driver("scan-pages", timeout=300) == "1 2", "both pages with odd letters are checked"
+    lecture = source_id(lab, "Slides/Lecture.pdf")
+    corrected = lab.invoke("read_passage", source_id=lecture, page=1)
+    assert corrected["text"] == SHOWN and corrected["recognized_from_scan"] is True, corrected
+    names = lab.invoke("read_passage", source_id=lecture, page=2)
+    assert names["text"] == NAMES and "recognized_from_scan" not in names, names
+    assert lab.search("continuity optimization")["matches"][0]["pdf_page"] == 1
+    quote = lab.invoke("verify_quote", source_id=lecture, text="keeps continuity across long sessions")
+    assert quote["match"] == "recognized", quote
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        assert not db.execute("select count(*) from documents where warning != ''").fetchone()[0]
+
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        db.execute("""update text_search set body=? where rowid=
+                      (select text_id from document_pages where source_id=? and page=1)""", (MISREAD, lecture))
+        db.execute("update document_pages set recognized=0")
+        db.execute("pragma user_version=7")
+    lab.driver("open")
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        assert db.execute("pragma user_version").fetchone()[0] == 8
+        waiting = {page for (page,) in db.execute("select page from pages_to_recognize")}
+    assert waiting == {1, 2}, waiting
+    assert lab.driver("scan-pages", timeout=300) == "0 2"
+    assert lab.invoke("read_passage", source_id=lecture, page=1)["text"] == SHOWN
+    print("PASS: letters a font stored wrongly are corrected from the page image, names are kept, "
+          "and an index from version 7 checks its pages")
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as directory:
         lab = Lab(Path(directory) / "scans")
         recognition(lab)
         upgrade_from_version_6(lab)
+        letter_pairs(Lab(Path(directory) / "slides"))
 
 
 if __name__ == "__main__":

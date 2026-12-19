@@ -70,7 +70,8 @@ def duplicate_texts(lab):
 
 
 def many_copies(lab):
-    filler = " ".join(f"word{j}x{j * 7919 % 10007}" for j in range(180))
+    # Unique filler words; a digit between lowercase letters would look like a misread letter pair.
+    filler = " ".join(f"word{j}-{j * 7919 % 10007}" for j in range(180))
     pages = [f"Fictional scale page {i} about vineyard terraces {i * 37}. {filler} {i}" for i in range(40)]
     write_pdf(lab.library / "Master/Vineyard.pdf", pages)
     lab.choose_and_scan()
@@ -110,7 +111,7 @@ def pilot_upgrade(lab):
     assert json.loads((lab.profile / "settings.json").read_text())["path"] == str(root)
     assert lab.driver("scan") == "1"
     assert len(lab.search("upgrade")["matches"]) == 1
-    assert query_count(lab, "pragma user_version") == 7
+    assert query_count(lab, "pragma user_version") == 8
     print("PASS: pilot 0.2 index upgraded by rebuilding for the same folder; helper waits for the app")
 
 

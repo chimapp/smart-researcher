@@ -30,6 +30,8 @@ struct ScannedPageSpecification: Decodable {
   /// One string per column; empty for a page that is only a picture.
   let columns: [String]
   let hasTextLayer: Bool?
+  /// Hidden text over the image that differs from it, as when a font maps a letter pair to the wrong character.
+  let misreadText: String?
 }
 
 /// An A4 page image like a library photocopy: slightly tilted, blurred and grey.
@@ -76,6 +78,16 @@ func writeScannedPDF(_ url: URL, pages: [ScannedPageSpecification]) throws {
       }
     } else {
       context.draw(scannedPageImage(page.columns), in: pageBox)
+      if let misreadText = page.misreadText {
+        context.setTextDrawingMode(.invisible)
+        for (lineNumber, lineText) in misreadText.components(separatedBy: "\n").enumerated() {
+          context.textPosition = CGPoint(x: 42, y: 780 - CGFloat(lineNumber) * 16)
+          let line = NSAttributedString(
+            string: lineText, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+          CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
+        context.setTextDrawingMode(.fill)
+      }
     }
     context.endPDFPage()
   }

@@ -87,7 +87,7 @@ let switchedOnPacksKey = "subject_packs"
 
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 7
+  static let schemaVersion = 8
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -119,7 +119,10 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && version == 6 { try addPageRecognition() }
+      if hasOutdatedSchema && (6...7).contains(version) {
+        if version == 6 { try addPageRecognition() }
+        try queueMisreadLetterPairs()
+      }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
     }
@@ -168,7 +171,7 @@ final class Store {
     try run("PRAGMA user_version=\(Store.schemaVersion)")
   }
 
-  /// PDF pages without usable text, waiting to be read from their image.
+  /// PDF pages without usable text or with misread letters, waiting to be read from their image.
   private func createRecognitionQueue() throws {
     try run(
       """
@@ -186,6 +189,27 @@ final class Store {
       try run(
         "UPDATE documents SET file_identity='', sha256='' WHERE warning LIKE '% pages without text' OR warning=?",
         [noTextWarning])
+      try run("PRAGMA user_version=7")
+    }
+  }
+
+  /// Version 7 kept misread letter pairs; those PDF pages wait to be checked against their image.
+  private func queueMisreadLetterPairs() throws {
+    try transaction {
+      for pdf in try run("SELECT source_id FROM documents WHERE lower(path) LIKE '%.pdf'") {
+        let pages = try run(
+          """
+          SELECT p.page, p.page_label, t.body FROM document_pages p JOIN text_search t ON t.rowid=p.text_id
+          WHERE p.source_id=? AND p.recognized=0
+          """, [pdf[0]])
+        for page in pages where hasMisreadLetterPairs(page[2]) {
+          try run(
+            "INSERT OR IGNORE INTO pages_to_recognize VALUES(?,CAST(? AS INTEGER),?)", [pdf[0], page[0], page[1]])
+        }
+      }
+      try run(
+        "UPDATE documents SET warning=? WHERE warning='' AND source_id IN (SELECT source_id FROM pages_to_recognize)",
+        [awaitingRecognitionWarning])
       try run("PRAGMA user_version=\(Store.schemaVersion)")
     }
     hasOutdatedSchema = false
@@ -452,6 +476,9 @@ let recognizeCommand = "recognize"
 let maxPageImageSide = 3000
 let maxRecognizedPageCharacters = 20_000
 let maxPagesPerRecognition = 12
+
+/// Fewer characters than this may be a scan with a stray page number, so the page is also recognized.
+let minimumPageCharacters = 20
 
 func usefulCharacterCount(_ text: String) -> Int {
   text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
