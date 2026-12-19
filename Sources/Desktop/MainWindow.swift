@@ -45,6 +45,7 @@ struct MainWindow: View {
   @ObservedObject var model: LibraryModel
   @Binding var useChinese: Bool
   @ObservedObject var state: WindowState
+  var version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
 
   private var text: Localizer { Localizer(useChinese: useChinese) }
   private var folderName: String { URL(fileURLWithPath: model.folderPath).lastPathComponent }
@@ -91,7 +92,13 @@ struct MainWindow: View {
           Text(text("Your academic folder for ChatGPT", "讓 ChatGPT 搜尋你的學術資料夾")).foregroundStyle(.secondary)
         }
         Spacer()
-        Button(useChinese ? "English" : "繁體中文") { useChinese.toggle() }.buttonStyle(.borderless)
+        VStack(alignment: .trailing, spacing: 6) {
+          Button(useChinese ? "English" : "繁體中文") { useChinese.toggle() }.buttonStyle(.borderless)
+          if let version {
+            Text(text("Version \(version)", "版本 \(version)")).font(.caption).foregroundStyle(.tertiary)
+              .textSelection(.enabled)
+          }
+        }
       }
       Picker("", selection: $state.section) {
         Text(text("Library", "資料庫")).tag(Section.library)

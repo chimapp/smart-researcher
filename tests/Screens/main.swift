@@ -37,6 +37,7 @@ func run() async throws {
     reader: URL(fileURLWithPath: "/usr/bin/false"), refreshesAutomatically: false)
   while model.isBusy { try await Task.sleep(nanoseconds: 50_000_000) }
 
+  var shownVersion: String?
   func window(
     _ name: String, chinese: Bool = false, section: Section = .library, height: CGFloat = 640,
     advancedOptions: Bool = false
@@ -47,7 +48,7 @@ func run() async throws {
     state.query = section == .checkSource ? "7F1EE0CFDA054F58" : ""
     state.pageNumber = section == .checkSource ? "42" : ""
     try render(
-      MainWindow(model: model, useChinese: .constant(chinese), state: state), width: 760, height: height,
+      MainWindow(model: model, useChinese: .constant(chinese), state: state, version: shownVersion), width: 760, height: height,
       to: output.appendingPathComponent(name + ".png"))
   }
 
@@ -114,6 +115,10 @@ func run() async throws {
     FileWarning(path: "Shelf 4/Field guide.mobi", message: kindleWarning),
   ]
   try window("06-ready")
+  shownVersion = "0.4.0"
+  try window("06-ready-version")
+  try window("06-ready-version-zh", chinese: true)
+  shownVersion = nil
   try window("06-ready-advanced-options", advancedOptions: true)
   try window("06-ready-advanced-options-zh", chinese: true, advancedOptions: true)
   model.switchedOnPacks = [biblePack.id]
