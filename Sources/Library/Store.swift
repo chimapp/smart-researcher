@@ -422,12 +422,21 @@ final class Store {
   func chooseFolder(_ folder: URL?) throws {
     try Storage.createPrivateFolder()
     guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
-    try withExtendedLifetime(lock) { try replaceIndex(with: folder) }
+    try withExtendedLifetime(lock) {
+      // Choosing the folder in use again keeps what was read, which may have taken hours.
+      if let folder, let current = try? selectedFolder(), canonicalPath(folder) == current.path {
+        try SavedFolder(path: current.path, identity: try value(for: "identity")).save()
+      } else {
+        try replaceIndex(with: folder)
+      }
+    }
   }
 
   /// Caller holds the index lock.
   private func replaceIndex(with folder: URL?) throws {
     let resolved = folder.flatMap(canonicalPath).map { URL(fileURLWithPath: $0, isDirectory: true) }
+    // A chosen folder that has gone, such as a disconnected disk, must not count as removing the library.
+    if folder != nil && resolved == nil { throw LibraryError(.folderUnavailable) }
     let identity = resolved.flatMap { fileIdentity($0, isDirectory: true) }
     if let resolved {
       let home = FileManager.default.homeDirectoryForCurrentUser.path

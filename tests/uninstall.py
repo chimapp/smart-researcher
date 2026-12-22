@@ -35,6 +35,9 @@ def leftovers() -> list:
             found += [str(path.relative_to(LIBRARY)) for path in folder.glob("*") if TEST_BUNDLE_ID in path.name]
         except PermissionError:
             continue
+    for name in ["DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"]:
+        folder = Path(subprocess.run(["getconf", name], capture_output=True, text=True, check=True).stdout.strip())
+        found += [str(path) for path in folder.glob(f"{TEST_BUNDLE_ID}*")]
     if subprocess.run(["defaults", "read", TEST_BUNDLE_ID], capture_output=True).returncode == 0:
         found.append(f"defaults domain {TEST_BUNDLE_ID}")
     return found

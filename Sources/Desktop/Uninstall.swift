@@ -12,6 +12,9 @@ enum Uninstaller {
     while kill -0 "$1" 2>/dev/null && [ "$attempts" -lt 600 ]; do sleep 0.1; attempts=$((attempts + 1)); done
     rm -rf "$3" "$4/Library/Caches/$2" "$4/Library/HTTPStorages/$2" "$4/Library/HTTPStorages/$2.binarycookies" \
       "$4/Library/Saved Application State/$2.savedState" "$4/Library/WebKit/$2"
+    for folder in "$(/usr/bin/getconf DARWIN_USER_CACHE_DIR)" "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)"; do
+      [ -n "$folder" ] && rm -rf "${folder%/}/$2"
+    done
     /usr/bin/defaults delete "$2" >/dev/null 2>&1
     rm -f "$4/Library/Preferences/$2.plist"
     /usr/bin/tccutil reset All "$2" >/dev/null 2>&1

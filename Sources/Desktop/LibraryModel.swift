@@ -184,10 +184,16 @@ final class LibraryModel: ObservableObject {
 
   var filesToRead: Int { max(progress.needsReading, filesToReadBeforePausing) }
   var filesRead: Int { filesToRead - progress.needsReading + progress.handled }
-  var canCheckForNewFiles: Bool {
-    activity == nil && switchingPack == nil && !isSwitchingCopyRestricted && !checkRequested
-      && (!isScanning || progress.isRecognizing || !showsCheckProgress && progress.needsReading == 0)
+  /// A quiet automatic check does not count, so buttons do not flicker every minute.
+  private var isVisiblyReading: Bool {
+    isScanning && (showsCheckProgress || progress.isRecognizing || progress.needsReading > 0)
   }
+  private var isSwitching: Bool { activity != nil || switchingPack != nil || isSwitchingCopyRestricted }
+  var canCheckForNewFiles: Bool {
+    !isSwitching && !checkRequested && (!isVisiblyReading || progress.isRecognizing)
+  }
+  /// Changing or removing the folder discards what was read, so reading has to be paused first.
+  var canChangeFolder: Bool { !isSwitching && !isVisiblyReading }
 
   /// Nil until enough has been read to estimate the rest.
   var secondsRemaining: TimeInterval? {
@@ -217,15 +223,19 @@ final class LibraryModel: ObservableObject {
     runInBackground(.checkingIndex) { _ = try Store.openRepairingIfNeeded() }
   }
 
-  /// Index work can take seconds on a large library, so it never blocks the window.
+  /// Index work can take seconds on a large library, so it never blocks the window. Reading in progress stops first.
   private func runInBackground(
-    _ kind: BackgroundActivity, retryFailed: Bool = false, trigger: ScanTrigger = .automatic,
-    _ work: @escaping @Sendable () throws -> Void
+    _ kind: BackgroundActivity, approvesFiles: Bool = false, retryFailed: Bool = false,
+    trigger: ScanTrigger = .automatic, _ work: @escaping @Sendable () throws -> Void
   ) {
-    guard !isBusy else { return }
-    clearResults()
+    guard activity == nil else { return }
     activity = kind
     Task {
+      let wasPaused = isPaused || isVisiblyReading
+      await stopReading()
+      clearResults()
+      forgetReadingChoices()
+      filesApproved = approvesFiles
       let failure = await Task.detached(priority: .userInitiated) { () -> LibraryError? in
         do {
           try work()
@@ -233,11 +243,32 @@ final class LibraryModel: ObservableObject {
         } catch { return LibraryError.wrapping(error) }
       }.value
       do { try reloadSummary() } catch { report(error) }
-      if let failure { report(failure) }
+      if let failure {
+        isPaused = wasPaused
+        report(failure)
+      }
       if kind == .preparingFolder || kind == .forgettingLibrary { lastToolRequest = nil }
       activity = nil
       if failure == nil && hasFolder { scan(retryFailed: retryFailed, trigger: trigger) }
     }
+  }
+
+  /// The scan's own ending has run by the time this returns. The caller keeps the model busy, so no other starts.
+  private func stopReading() async {
+    pauseScan()
+    while isScanning || switchingPack != nil || isSwitchingCopyRestricted {
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+  }
+
+  private func forgetReadingChoices() {
+    isPaused = false
+    filesToReadBeforePausing = 0
+    filesApproved = false
+    pagesApproved = false
+    pendingReading = nil
+    readingToConfirm = nil
+    checkOutcome = nil
   }
 
   var speedFactor: Double {
@@ -299,9 +330,12 @@ final class LibraryModel: ObservableObject {
 
   /// Deletes the index and saved folder choice. The researcher's files are never touched.
   func removeAllData() async -> Bool {
-    guard !isBusy else { return false }
+    guard activity == nil else { return false }
     activity = .forgettingLibrary
     defer { activity = nil }
+    let wasPaused = isPaused || isVisiblyReading
+    await stopReading()
+    forgetReadingChoices()
     let failure = await Task.detached { () -> LibraryError? in
       guard FileManager.default.fileExists(atPath: Storage.folder.path) else { return nil }
       guard let lock = IndexLock(waitingUpTo: 10) else { return LibraryError(.indexBusy) }
@@ -313,6 +347,7 @@ final class LibraryModel: ObservableObject {
       }
     }.value
     if let failure {
+      isPaused = wasPaused
       report(failure)
       return false
     }
@@ -328,11 +363,9 @@ final class LibraryModel: ObservableObject {
   }
 
   func repairIndex() {
-    isPaused = false
-    filesToReadBeforePausing = 0
-    filesApproved = true
-    pagesApproved = false
-    runInBackground(.repairingIndex, retryFailed: true, trigger: .user) { _ = try Store.rebuildIndex() }
+    runInBackground(.repairingIndex, approvesFiles: true, retryFailed: true, trigger: .user) {
+      _ = try Store.rebuildIndex()
+    }
   }
 
   /// Re-reads only the saved text, so it asks first only for a very large library.
@@ -436,13 +469,9 @@ final class LibraryModel: ObservableObject {
 
   /// Nil forgets the library.
   func chooseFolder(_ folder: URL?) {
-    isPaused = false
-    filesToReadBeforePausing = 0
-    filesApproved = folder != nil
-    pagesApproved = false
-    pendingReading = nil
-    checkOutcome = nil
-    runInBackground(folder == nil ? .forgettingLibrary : .preparingFolder, trigger: .user) {
+    runInBackground(
+      folder == nil ? .forgettingLibrary : .preparingFolder, approvesFiles: folder != nil, trigger: .user
+    ) {
       try Store(writable: true).chooseFolder(folder)
     }
   }

@@ -98,10 +98,9 @@ struct AppTrial {
       relaunched.pendingReading == nil && relaunched.scanStatus == "ready"
         && relaunched.fileWarnings.contains { $0.message == noTextWarning }, "a picture-only page is reported as such")
     try FileManager.default.removeItem(at: folder.appendingPathComponent("Picture.pdf"))
-    // Choosing the folder rebuilt the index, which gives every file a new source ID.
     relaunched.find("soil", page: 1)
     try await waitUntil { relaunched.hasSearched }
-    citation = relaunched.hits[0]
+    precondition(relaunched.hits[0].sourceID == citation.sourceID, "choosing the same folder again keeps what was read")
     relaunched.longWorkThreshold = 0
     relaunched.requestSubjectPack(biblePack.id, on: true)
     precondition(
@@ -171,6 +170,7 @@ struct AppTrial {
     precondition(!pausing.isPaused, "continuing ends the pause")
     try await waitUntil { pausing.progress.isRecognizing }
     precondition(pausing.canCheckForNewFiles, "a check is possible during hours of page reading")
+    precondition(!pausing.canChangeFolder, "changing or removing the folder needs a pause first")
     let secondPDF = folder.appendingPathComponent("Added while reading.pdf")
     try FileManager.default.copyItem(at: otherPDF, to: secondPDF)
     pausing.checkForNewFiles()
@@ -205,6 +205,56 @@ struct AppTrial {
     precondition(!IndexLock.isHeld)
     precondition(pausing.problem?.code == .indexBusy, "a check that cannot start says so")
 
+    let replacementFolder = folder.deletingLastPathComponent().appendingPathComponent("Replacement folder")
+    try FileManager.default.createDirectory(at: replacementFolder, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: otherPDF, to: replacementFolder.appendingPathComponent("Replacement.pdf"))
+    do {
+      let page = CGContext(waitingPDF as CFURL, mediaBox: &pageBox, nil)!
+      page.beginPDFPage(nil)
+      page.fill(CGRect(x: 50, y: 50, width: 200, height: 300))
+      page.endPDFPage()
+      page.closePDF()
+    }
+    func rows(_ table: String) throws -> Int { Int(try Store().run("SELECT count(*) FROM \(table)")[0][0]) ?? -1 }
+    func readPagesUntilStuck() async throws {
+      pausing.chooseFolder(folder)
+      try await waitUntil { !pausing.isBusy || pausing.progress.isRecognizing }
+      if !pausing.isScanning { pausing.startPendingReading() }
+      try await waitUntil { pausing.progress.isRecognizing }
+    }
+    try await readPagesUntilStuck()
+    pausing.pauseScan()
+    try await waitUntil { !pausing.isBusy }
+    let filesBefore = pausing.totalFiles
+    precondition(pausing.isPaused && pausing.canChangeFolder, "a pause allows changing or removing the folder")
+    pausing.chooseFolder(folder.appendingPathComponent("No such folder"))
+    try await waitUntil { !pausing.isBusy }
+    precondition(
+      pausing.problem?.code == .folderUnavailable && pausing.isPaused && pausing.totalFiles == filesBefore,
+      "a folder change that fails keeps the pause and what was read")
+    pausing.problem = nil
+    pausing.chooseFolder(replacementFolder)
+    try await waitUntil { !pausing.isBusy }
+    precondition(
+      !pausing.isPaused && pausing.problem == nil && pausing.scanStatus == "ready" && pausing.totalFiles == 1,
+      "changing the folder during a pause reads the new one")
+    let waitingAfterChange = try rows("pages_to_recognize")
+    precondition(waitingAfterChange == 0, "nothing of the earlier folder is left waiting")
+
+    // Reading can begin while the question about removing the folder is already open.
+    try await readPagesUntilStuck()
+    let removeClicked = Date()
+    pausing.chooseFolder(nil)
+    try await waitUntil { !pausing.isBusy }
+    precondition(Date().timeIntervalSince(removeClicked) < 3, "removing does not wait for the pages being read")
+    precondition(!pausing.hasFolder && !pausing.isPaused && pausing.pendingReading == nil && pausing.problem == nil)
+    for table in ["documents", "text_search", "pages_to_recognize"] {
+      let left = try rows(table)
+      precondition(left == 0, "removing the folder leaves nothing in \(table)")
+    }
+    try FileManager.default.removeItem(at: waitingPDF)
+    try FileManager.default.removeItem(at: replacementFolder)
+
     // Each file takes a moment, so the pause lands between files.
     let slowReader = Storage.folder.appendingPathComponent("slow-reader")
     try "#!/bin/sh\nsleep 0.2\nexec '\(readerPath)' \"$@\"\n".write(to: slowReader, atomically: true, encoding: .utf8)
@@ -224,7 +274,7 @@ struct AppTrial {
       "the file count carries on after a pause")
     try await waitUntil { !counting.isBusy }
     precondition(counting.scanStatus == "ready" && !counting.isPaused)
-    // Choosing the folder rebuilt the index, which gives every file a new source ID.
+    // Removing the folder emptied the index, so every file has a new source ID.
     relaunched.find("soil", page: 1)
     try await waitUntil { relaunched.hasSearched }
     citation = relaunched.hits[0]
@@ -274,6 +324,6 @@ struct AppTrial {
     precondition(removed && !FileManager.default.fileExists(atPath: Storage.folder.path), "uninstall removes app data")
     let pdfsAfter = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
     precondition(pdfsAfter == pdfsBefore, "uninstall leaves the PDFs untouched")
-    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, checks for new files during page reading, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
+    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, checks for new files during page reading, changes and removes the folder during a pause, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
   }
 }

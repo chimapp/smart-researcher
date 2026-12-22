@@ -79,15 +79,22 @@ struct LibraryScreen: View {
           .disabled(!model.canCheckForNewFiles)
           .help(text("New files are also added by themselves every minute.", "程式每分鐘也會自動加入新檔案。"))
         Button(text("Show in Finder", "在 Finder 中顯示")) { model.revealFolder() }
-        Button(text("Change Folder…", "更換資料夾⋯"), action: chooseFolder).disabled(model.isScanning)
+        Button(text("Change Folder…", "更換資料夾⋯"), action: chooseFolder)
+          .disabled(!model.canChangeFolder).help(model.canChangeFolder ? "" : pauseFirst)
         Spacer()
         Button(text("Remove…", "移除⋯"), action: removeFolder)
           .buttonStyle(TextButtonStyle(color: .red))
-          .help(text("Stop using this folder. Your files are not deleted.", "停止使用此資料夾，檔案不會被刪除。"))
-          .disabled(model.isScanning)
+          .disabled(!model.canChangeFolder)
+          .help(
+            model.canChangeFolder
+              ? text("Stop using this folder. Your files are not deleted.", "停止使用此資料夾，檔案不會被刪除。") : pauseFirst)
       }
       .buttonStyle(SecondaryButtonStyle())
     }
+  }
+
+  private var pauseFirst: String {
+    text("Pause the reading first, or wait until it finishes.", "請先暫停讀取，或等候讀取完成。")
   }
 
   @ViewBuilder private var folderStatus: some View {

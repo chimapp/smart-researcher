@@ -28,6 +28,8 @@ struct FolderChoice {
     panel.allowsMultipleSelection = false
     panel.prompt = text("Choose", "選擇")
     guard panel.runModal() == .OK, let folder = panel.url else { return }
+    // The folder in use only needs a check; nothing is read again.
+    if model.hasFolder, canonicalPath(folder) == model.folderPath { return model.chooseFolder(folder) }
     Task {
       let measured = await Task.detached { measureDocuments(in: folder) }.value
       let freeBytes = await Task.detached { freeSpaceForIndex() }.value
@@ -124,6 +126,12 @@ private struct Confirmations: ViewModifier {
         "\(fileCount(choice.estimate.count, text)) found. Reading them takes \(durationPhrase(choice.estimate.seconds, text)).",
         "找到 \(fileCount(choice.estimate.count, text))，讀取需時\(durationPhrase(choice.estimate.seconds, text))。")
     ]
+    if model.hasFolder {
+      lines.append(
+        text(
+          "This replaces “\(folderName)”. If you choose that folder again later, it is read from the beginning.",
+          "這會取代「\(folderName)」。之後若再選擇該資料夾，需要從頭讀取。"))
+    }
     if choice.notDownloaded > 0 {
       lines.append(
         text(
@@ -244,8 +252,8 @@ private struct Confirmations: ViewModifier {
       } message: {
         Text(
           text(
-            "Your files are not deleted. ChatGPT just won’t be able to search them anymore.",
-            "你的檔案不會被刪除，只是 ChatGPT 將無法再搜尋它們。"))
+            "Your files are not deleted. ChatGPT just won’t be able to search them anymore. If you choose this folder again later, it is read from the beginning.",
+            "你的檔案不會被刪除，只是 ChatGPT 將無法再搜尋它們。之後若再選擇這個資料夾，需要從頭讀取。"))
       }
   }
 }

@@ -22,7 +22,7 @@ struct SmartResearcher: App {
         UpdateCommand(updater: updater, text: text)
         WindowCommand(text("Uninstall Smart Researcher…", "解除安裝 Smart Researcher⋯")) {
           windowState.confirmingUninstall = true
-        }.disabled(model.isBusy)
+        }.disabled(!model.canChangeFolder)
       }
       CommandGroup(before: .toolbar) { SectionCommands(state: windowState, text: text) }
       CommandMenu(text("Library", "資料庫")) {
@@ -111,7 +111,7 @@ struct LibraryCommands: View {
       state.section = .library
       state.chooseFolder(for: model, text)
     }
-    .keyboardShortcut("o").disabled(model.isBusy)
+    .keyboardShortcut("o").disabled(!model.canChangeFolder)
     Button(text("Check for New Files", "檢查新檔案")) { model.checkForNewFiles() }
       .keyboardShortcut("r").disabled(!model.hasFolder || !model.canCheckForNewFiles)
     Button(text("Show in Finder", "在 Finder 中顯示")) { model.revealFolder() }
@@ -132,6 +132,6 @@ struct LibraryCommands: View {
     WindowCommand(text("Read All Files Again…", "重新讀取所有檔案⋯")) { model.requestFullReread() }
       .disabled(!model.hasFolder || model.isBusy)
     WindowCommand(text("Remove Folder…", "移除資料夾⋯")) { state.confirmingRemoval = true }
-      .disabled(!model.hasFolder || model.isBusy)
+      .disabled(!model.hasFolder || !model.canChangeFolder)
   }
 }
