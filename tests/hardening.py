@@ -239,6 +239,36 @@ def reader_limits(home):
     print("PASS: PDF reader killed on time and memory limits")
 
 
+def files_unavailable_for_a_while(lab):
+    """Reading pages from images can take hours, so a file that cannot be opened for now keeps its text."""
+    lab.library.mkdir(parents=True)
+    scans = {"Scans/Shelf/Scan.pdf": [{"columns": ["Fictional marigold survey of the old harbour and its silent mills."]}]}
+    subprocess.run([DRIVER, "write-scans", lab.library], env=lab.env, input=json.dumps(scans), text=True, check=True,
+                   timeout=30)
+    write_pdf(lab.library / "Books/Ledger.pdf", ["Fictional clover passage."])
+    lab.driver("select")
+    assert lab.driver("scan-pages") == "2 1"
+    scan_id = lab.source_ids("marigold")[0]
+    scan = lab.library / "Scans/Shelf/Scan.pdf"
+    for blocked in [scan, scan.parent, scan.parent.parent]:
+        mode = stat.S_IMODE(blocked.stat().st_mode)
+        os.chmod(blocked, 0)
+        try:
+            assert lab.driver("scan-pages") == "0 0"
+            assert lab.driver("status") == "some folders unavailable"
+            found = lab.search("marigold")
+            assert not found["matches"] and found["unavailable_hits"], "nothing is quoted from a file that cannot be opened"
+        finally:
+            os.chmod(blocked, mode)
+        assert lab.driver("scan-pages") == "0 0", "nothing is read again"
+        assert lab.source_ids("marigold") == [scan_id], blocked
+        assert lab.driver("status") == "ready"
+    shutil.rmtree(lab.library / "Scans")
+    lab.driver("scan")
+    assert [path for path, _ in lab.indexed_documents()] == ["Books/Ledger.pdf"], "deleted files are still removed"
+    print("PASS: files and folders that cannot be opened for a while keep their text and are never quoted meanwhile")
+
+
 def large_documents(home):
     """PDFKit keeps every page it has read, so a long book needs far more memory than its file size."""
     lab = Lab(home / "large", limits="60,300")
@@ -513,6 +543,7 @@ def main():
             test(Lab(home / name))
         interrupted_scan(Lab(home / "interrupted"), slow_reader)
         reader_limits(home)
+        files_unavailable_for_a_while(Lab(home / "unavailable"))
         large_documents(home)
         copy_restricted(Lab(home / "restricted"))
         low_disk(home / "disk")

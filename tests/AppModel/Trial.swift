@@ -75,8 +75,8 @@ struct AppTrial {
     relaunched.startPendingReading()
     try await waitUntil { !relaunched.isBusy }
     precondition(
-      relaunched.pendingReading == nil && relaunched.checkOutcome?.changed == 1
-        && relaunched.scanStatus == "ready", "consented reading finishes and reports the change")
+      relaunched.pendingReading == nil && relaunched.checkOutcome?.foundNothing == true
+        && relaunched.scanStatus == "ready", "consented reading finishes; a file saved again unchanged is not news")
 
     var pageBox = CGRect(x: 0, y: 0, width: 300, height: 400)
     let picture = CGContext(folder.appendingPathComponent("Picture.pdf") as CFURL, mediaBox: &pageBox, nil)!
@@ -170,10 +170,64 @@ struct AppTrial {
     pausing.continueReading()
     precondition(!pausing.isPaused, "continuing ends the pause")
     try await waitUntil { pausing.progress.isRecognizing }
+    precondition(pausing.canCheckForNewFiles, "a check is possible during hours of page reading")
+    let secondPDF = folder.appendingPathComponent("Added while reading.pdf")
+    try FileManager.default.copyItem(at: otherPDF, to: secondPDF)
+    pausing.checkForNewFiles()
+    try await waitUntil { pausing.checkOutcome?.added == 1 && pausing.progress.isRecognizing }
+    precondition(!pausing.isPaused && pausing.problem == nil, "the page reading carries on after the check")
+    pausing.checkForNewFiles()
     pausing.pauseScan()
     try await waitUntil { !pausing.isBusy }
+    precondition(pausing.isPaused, "a pause wins over a check asked for just before")
     try FileManager.default.removeItem(at: waitingPDF)
+
+    let movedFolder = folder.appendingPathComponent("Moved")
+    try FileManager.default.createDirectory(at: movedFolder, withIntermediateDirectories: true)
+    try FileManager.default.moveItem(at: secondPDF, to: movedFolder.appendingPathComponent("Moved.pdf"))
+    pausing.checkForNewFiles()
+    try await waitUntil { !pausing.isBusy }
+    precondition(pausing.checkOutcome == CheckOutcome(added: 0, changed: 0, removed: 1), "a moved file is not new")
+    try FileManager.default.removeItem(at: movedFolder)
     try FileManager.default.removeItem(at: addedPDF)
+
+    pausing.scan()
+    precondition(pausing.isScanning && !pausing.showsCheckProgress && pausing.canCheckForNewFiles)
+    pausing.checkForNewFiles()
+    precondition(pausing.showsCheckProgress, "a click during a quiet automatic check shows that it is running")
+    try await waitUntil { !pausing.isBusy }
+    precondition(pausing.checkOutcome != nil, "and reports the result")
+    var otherWriter = IndexLock(waitingUpTo: 1)
+    precondition(otherWriter != nil)
+    pausing.checkForNewFiles()
+    try await waitUntil { !pausing.isBusy }
+    otherWriter = nil
+    precondition(!IndexLock.isHeld)
+    precondition(pausing.problem?.code == .indexBusy, "a check that cannot start says so")
+
+    // Each file takes a moment, so the pause lands between files.
+    let slowReader = Storage.folder.appendingPathComponent("slow-reader")
+    try "#!/bin/sh\nsleep 0.2\nexec '\(readerPath)' \"$@\"\n".write(to: slowReader, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowReader.path)
+    let counting = LibraryModel(reader: slowReader, refreshesAutomatically: false)
+    try await waitUntil { !counting.isBusy }
+    counting.chooseFolder(folder)
+    try await waitUntil { counting.progress.handled >= 1 || counting.problem != nil }
+    precondition(counting.problem == nil && counting.isScanning, counting.problem?.errorDescription ?? "reading ended early")
+    let filesToRead = counting.filesToRead
+    counting.pauseScan()
+    try await waitUntil { !counting.isBusy }
+    counting.continueReading()
+    try await waitUntil { counting.progress.needsReading > 0 && !counting.progress.isFindingFiles }
+    precondition(
+      counting.progress.needsReading < filesToRead && counting.filesToRead == filesToRead && counting.filesRead >= 1,
+      "the file count carries on after a pause")
+    try await waitUntil { !counting.isBusy }
+    precondition(counting.scanStatus == "ready" && !counting.isPaused)
+    // Choosing the folder rebuilt the index, which gives every file a new source ID.
+    relaunched.find("soil", page: 1)
+    try await waitUntil { relaunched.hasSearched }
+    citation = relaunched.hits[0]
 
     let restrictedPDF = folder.appendingPathComponent("Restricted.pdf")
     let restrictions = [kCGPDFContextOwnerPassword: "fictional-owner", kCGPDFContextAllowsCopying: false] as CFDictionary
@@ -220,6 +274,6 @@ struct AppTrial {
     precondition(removed && !FileManager.default.fileExists(atPath: Storage.folder.path), "uninstall removes app data")
     let pdfsAfter = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
     precondition(pdfsAfter == pdfsBefore, "uninstall leaves the PDFs untouched")
-    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
+    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, checks for new files during page reading, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
   }
 }

@@ -89,6 +89,9 @@ func run() async throws {
   model.recognitionStartedAt = Date().addingTimeInterval(-90)
   try window("03-reading-pages")
   try window("03-reading-pages-zh", chinese: true)
+  model.checkOutcome = CheckOutcome(added: 2, changed: 0, removed: 0)
+  try window("03-reading-pages-after-check-zh", chinese: true)
+  model.checkOutcome = nil
   model.recognitionStartedAt = nil
 
   model.isScanning = false

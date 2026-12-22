@@ -129,10 +129,11 @@ struct SecondaryButtonStyle: ButtonStyle {
 }
 
 struct TextButtonStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var isEnabled
   var color = Palette.accent
 
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.foregroundStyle(color.opacity(configuration.isPressed ? 0.6 : 1))
+    configuration.label.foregroundStyle(color.opacity(!isEnabled ? 0.35 : configuration.isPressed ? 0.6 : 1))
       .contentShape(Rectangle())
       .modifier(KeyboardFocusRing(cornerRadius: 2))
   }
@@ -180,7 +181,8 @@ func readingAmount(_ estimate: ReadingEstimate, _ text: Localizer) -> String {
   }
 }
 
-func outcomePhrase(_ outcome: CheckOutcome, _ text: Localizer) -> String {
+func outcomePhrase(_ outcome: CheckOutcome, isUpToDate: Bool = true, _ text: Localizer) -> String {
+  if outcome.foundNothing && !isUpToDate { return text("No new files found.", "沒有新檔案。") }
   if outcome.foundNothing { return text("No new files found. Everything is up to date.", "沒有新檔案，已是最新狀態。") }
   var parts = [String]()
   if outcome.added > 0 { parts.append(text("\(fileCount(outcome.added, text)) added", "新增 \(fileCount(outcome.added, text))")) }

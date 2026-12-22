@@ -154,6 +154,10 @@ final class LibraryModel: ObservableObject {
   @Published var readsCopyRestricted = false
   @Published var confirmingCopyRestricted = false
   @Published var isSwitchingCopyRestricted = false
+  /// Files to read when a pause began, so the count carries on instead of starting over.
+  private var filesToReadBeforePausing = 0
+  /// Check for New Files was clicked while another check or the page reading was running.
+  private var checkRequested = false
   private var savedPageCount = 0
   /// Work estimated above this many seconds waits for the user's consent.
   var longWorkThreshold: TimeInterval = 60
@@ -178,6 +182,13 @@ final class LibraryModel: ObservableObject {
   var copyRestrictedFileCount: Int { fileWarnings.filter { $0.message == copyingRestrictedWarning }.count }
   var isBusy: Bool { activity != nil || isScanning || switchingPack != nil || isSwitchingCopyRestricted }
 
+  var filesToRead: Int { max(progress.needsReading, filesToReadBeforePausing) }
+  var filesRead: Int { filesToRead - progress.needsReading + progress.handled }
+  var canCheckForNewFiles: Bool {
+    activity == nil && switchingPack == nil && !isSwitchingCopyRestricted && !checkRequested
+      && (!isScanning || progress.isRecognizing || !showsCheckProgress && progress.needsReading == 0)
+  }
+
   /// Nil until enough has been read to estimate the rest.
   var secondsRemaining: TimeInterval? {
     if progress.isRecognizing {
@@ -188,12 +199,12 @@ final class LibraryModel: ObservableObject {
       guard elapsed > 5 else { return nil }
       return elapsed / Double(pagesReadNow) * Double(progress.pagesToRecognize - progress.pagesRecognized)
     }
-    guard let readingStartedAt, progress.parsed >= 3, progress.needsReading > progress.parsed else {
+    guard let readingStartedAt, progress.handled >= 3, progress.needsReading > progress.handled else {
       return nil
     }
     let elapsed = Date().timeIntervalSince(readingStartedAt)
     guard elapsed > 5 else { return nil }
-    return elapsed / Double(progress.parsed) * Double(progress.needsReading - progress.parsed)
+    return elapsed / Double(progress.handled) * Double(progress.needsReading - progress.handled)
   }
 
   init(reader: URL = BundledHelpers.url(named: "PDFReader"), refreshesAutomatically: Bool = true) {
@@ -318,6 +329,7 @@ final class LibraryModel: ObservableObject {
 
   func repairIndex() {
     isPaused = false
+    filesToReadBeforePausing = 0
     filesApproved = true
     pagesApproved = false
     runInBackground(.repairingIndex, retryFailed: true, trigger: .user) { _ = try Store.rebuildIndex() }
@@ -425,6 +437,7 @@ final class LibraryModel: ObservableObject {
   /// Nil forgets the library.
   func chooseFolder(_ folder: URL?) {
     isPaused = false
+    filesToReadBeforePausing = 0
     filesApproved = folder != nil
     pagesApproved = false
     pendingReading = nil
@@ -442,7 +455,18 @@ final class LibraryModel: ObservableObject {
     latestRequest = UUID()
   }
 
-  func pauseScan() { activeScan?.cancel() }
+  func pauseScan() {
+    checkRequested = false
+    activeScan?.cancel()
+  }
+
+  /// Joins a quiet automatic check, and interrupts hours of page reading only for as long as the check takes.
+  func checkForNewFiles() {
+    guard canCheckForNewFiles else { return }
+    guard isScanning else { return scan(retryFailed: true, trigger: .user) }
+    checkRequested = true
+    if progress.isRecognizing { activeScan?.cancel() } else { showsCheckProgress = true }
+  }
 
   func continueReading() {
     isPaused = false
@@ -488,6 +512,7 @@ final class LibraryModel: ObservableObject {
                 self.readingStartedAt = Date()
               }
               if update.isRecognizing && self.recognitionStartedAt == nil {
+                if trigger == .user { self.showOutcome(of: update) }
                 self.recognitionStartedAt = Date()
                 self.pagesReadBeforeResuming = update.pagesRecognized
               }
@@ -516,6 +541,7 @@ final class LibraryModel: ObservableObject {
         filesApproved = false
         pagesApproved = false
         isPaused = false
+        filesToReadBeforePausing = 0
         pendingReading = nil
         if trigger == .user || final.needsReading > 0 { showOutcome(of: final) }
       case .needsApproval(let found) where staysPaused:
@@ -524,17 +550,25 @@ final class LibraryModel: ObservableObject {
         let waiting = estimate(count: found.needsReading, bytes: found.bytesToRead, pagesToRecognize: found.pagesToRecognize)
         pendingReading = waiting
         if trigger == .user { readingToConfirm = waiting }
-      case .cancelled, .failed:
+      case .cancelled:
+        filesToReadBeforePausing = progress.isRecognizing ? 0 : filesToRead
+      case .failed:
         break
       }
       isScanning = false
       showsCheckProgress = false
       activeScan = nil
       nextScan = Date().addingTimeInterval(60)
-      if case .cancelled = end { isPaused = true }
+      let checksAgain = checkRequested
+      checkRequested = false
+      if case .cancelled = end, !checksAgain { isPaused = true }
       do {
         try reloadSummary()
-        if case .failed(let failure?) = end { report(failure) }
+        if case .failed(let failure) = end {
+          if let failure { report(failure) } else if trigger == .user { report(LibraryError(.indexBusy)) }
+        } else if checksAgain {
+          scan(retryFailed: true, trigger: .user)
+        }
       } catch { report(error) }
     }
   }

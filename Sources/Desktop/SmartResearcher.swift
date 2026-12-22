@@ -92,8 +92,8 @@ struct MenuActions: View {
       openWindow(id: "library")
       NSApp.activate(ignoringOtherApps: true)
     }
-    Button(text("Check for New Files", "檢查新檔案")) { model.scan(retryFailed: true, trigger: .user) }
-      .disabled(!model.hasFolder || model.isBusy)
+    Button(text("Check for New Files", "檢查新檔案")) { model.checkForNewFiles() }
+      .disabled(!model.hasFolder || !model.canCheckForNewFiles)
     Divider()
     Button(text("Quit Smart Researcher", "結束 Smart Researcher")) { NSApp.terminate(nil) }
   }
@@ -112,8 +112,8 @@ struct LibraryCommands: View {
       state.chooseFolder(for: model, text)
     }
     .keyboardShortcut("o").disabled(model.isBusy)
-    Button(text("Check for New Files", "檢查新檔案")) { model.scan(retryFailed: true, trigger: .user) }
-      .keyboardShortcut("r").disabled(!model.hasFolder || model.isBusy)
+    Button(text("Check for New Files", "檢查新檔案")) { model.checkForNewFiles() }
+      .keyboardShortcut("r").disabled(!model.hasFolder || !model.canCheckForNewFiles)
     Button(text("Show in Finder", "在 Finder 中顯示")) { model.revealFolder() }
       .disabled(!model.hasFolder)
     Divider()

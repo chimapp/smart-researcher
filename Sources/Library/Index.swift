@@ -7,6 +7,8 @@ struct ScanProgress: Sendable {
   var total = 0
   var parsed = 0
   var needsReading = 0
+  /// Files dealt with out of needsReading; moved and unchanged ones need no parsing.
+  var handled = 0
   var bytesToRead: Int64 = 0
   var added = 0
   var changed = 0
@@ -293,12 +295,16 @@ extension Store {
     defer { if !finished { try? setValue("interrupted", for: "status") } }
     var someFoldersUnreadable = false
     var someFoldersNotDownloaded = false
+    // What these hold is unknown, so their files keep the text already read.
+    var unavailablePaths = [String]()
+    func relativePath(_ url: URL) -> String { String(url.path.dropFirst(folder.path.count + 1)) }
     guard
       let walker = FileManager.default.enumerator(
         at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
         options: [.skipsHiddenFiles, .skipsPackageDescendants],
-        errorHandler: { _, _ in
+        errorHandler: { url, _ in
           someFoldersUnreadable = true
+          unavailablePaths.append(relativePath(url))
           return true
         })
     else { throw LibraryError(.folderUnavailable, detail: "enumerator could not open folder") }
@@ -311,16 +317,18 @@ extension Store {
       var info = stat()
       guard lstat(url.path, &info) == 0 else {
         someFoldersUnreadable = true
+        unavailablePaths.append(relativePath(url))
         continue
       }
       let kind = info.st_mode & S_IFMT
       if kind == S_IFDIR && info.st_flags & datalessFlag != 0 {
         walker.skipDescendants()
         someFoldersNotDownloaded = true
+        unavailablePaths.append(relativePath(url))
         continue
       }
       guard kind == S_IFREG, url.path.hasPrefix(folder.path + "/") else { continue }
-      let path = String(url.path.dropFirst(folder.path.count + 1))
+      let path = relativePath(url)
       if let warning = unreadableFormatWarnings[url.pathExtension.lowercased()] {
         unreadableFormats[path] = (url, warning)
         continue
@@ -340,6 +348,14 @@ extension Store {
     // Removed files stay until the scan ends so a moved file keeps its source ID.
     var removedBySHA256 = [String: IndexedDocument]()
     let knownPaths = Set(documents.keys).union(unreadableFormats.keys)
+    let missing = indexed.filter { document in
+      !knownPaths.contains(document.path)
+        && !unavailablePaths.contains { $0.isEmpty || document.path == $0 || document.path.hasPrefix($0 + "/") }
+    }
+    /// A file that cannot be opened for now, such as one moved to online storage, keeps its text.
+    func keepsText(_ previous: IndexedDocument?, at url: URL) -> Bool {
+      (previous?.pageCount ?? 0) > 0 && fileIdentity(url) == nil
+    }
     try transaction {
       for (path, file) in unreadableFormats {
         let identity = fileIdentity(file.url) ?? ""
@@ -352,7 +368,7 @@ extension Store {
           [newSourceID(), path, identity, filename, "0", file.warning, "", filename, "",
            foldedForMatching(filename), "0"])
       }
-      for document in indexed where !knownPaths.contains(document.path) {
+      for document in missing {
         if document.sha256.isEmpty || document.pageCount == 0
           || removedBySHA256[document.sha256] != nil
         {
@@ -365,9 +381,10 @@ extension Store {
 
     progress.isFindingFiles = false
     progress.total = documents.count
-    progress.removed = indexed.filter { !knownPaths.contains($0.path) }.count
+    progress.removed = missing.count
     for (path, url) in documents {
       let previous = indexedByPath[path]
+      if keepsText(previous, at: url) { continue }
       let isChanged = previous != nil && previous?.fileIdentity != (fileIdentity(url) ?? "")
       guard previous == nil || isChanged || (retryFailed && previous?.pageCount == 0) else { continue }
       if previous == nil { progress.added += 1 } else if isChanged { progress.changed += 1 }
@@ -398,9 +415,14 @@ extension Store {
       }
       guard let url = documents[path], let format = DocumentFormat(path: path) else { continue }
       let previous = indexedByPath[path]
+      if keepsText(previous, at: url) {
+        if isNotDownloaded(url) { someFoldersNotDownloaded = true } else { someFoldersUnreadable = true }
+        continue
+      }
       let identity = fileIdentity(url) ?? ""
       let needsRetry = retryFailed && previous?.pageCount == 0
       guard identity != previous?.fileIdentity || needsRetry else { continue }
+      defer { progress.handled += 1 }
       let filename = url.deletingPathExtension().lastPathComponent
       let sourceID =
         previous?.fileIdentity == identity ? previous?.sourceID ?? newSourceID() : newSourceID()
@@ -423,6 +445,7 @@ extension Store {
       if let previous, !opened.sha256.isEmpty, previous.sha256 == opened.sha256, previous.pageCount > 0 {
         try run(
           "UPDATE documents SET file_identity=? WHERE source_id=?", [identity, previous.sourceID])
+        progress.changed -= 1
         continue
       }
 
@@ -437,6 +460,8 @@ extension Store {
             """, [path, identity, keywords, foldedForMatching(keywords), moved.sourceID])
           try refreshTitleKeywords(ofDocument: moved.sourceID)
         }
+        if previous == nil { progress.added -= 1 }
+        progress.removed -= 1
         continue
       }
 
@@ -468,6 +493,7 @@ extension Store {
         someFoldersUnreadable = true
         continue
       }
+      if identity == previous?.fileIdentity && !extraction.pages.isEmpty { progress.changed += 1 }
       let title = extraction.embeddedTitle.isEmpty ? filename : extraction.embeddedTitle
       let author = extraction.embeddedAuthor
       let keywords = titleKeywords(filename: filename, title: title, author: author)

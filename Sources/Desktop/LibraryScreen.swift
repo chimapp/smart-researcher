@@ -66,8 +66,8 @@ struct LibraryScreen: View {
         Spacer()
       }
       folderStatus
-      if let outcome = model.checkOutcome, !model.isScanning {
-        Label(outcomePhrase(outcome, text), systemImage: "checkmark")
+      if let outcome = model.checkOutcome, !model.isScanning || model.progress.isRecognizing {
+        Label(outcomePhrase(outcome, isUpToDate: !model.isPaused && !model.isScanning, text), systemImage: "checkmark")
           .font(.callout).foregroundStyle(Palette.accent)
       }
       if model.hasFilesNotDownloaded && !model.isScanning { notDownloadedNotice }
@@ -75,17 +75,18 @@ struct LibraryScreen: View {
       if model.copyRestrictedFileCount > 0 && !model.readsCopyRestricted { copyRestrictedNotice }
       Divider().padding(.vertical, 2)
       HStack(spacing: 10) {
-        Button(text("Check for New Files", "檢查新檔案")) { model.scan(retryFailed: true, trigger: .user) }
+        Button(text("Check for New Files", "檢查新檔案")) { model.checkForNewFiles() }
+          .disabled(!model.canCheckForNewFiles)
           .help(text("New files are also added by themselves every minute.", "程式每分鐘也會自動加入新檔案。"))
         Button(text("Show in Finder", "在 Finder 中顯示")) { model.revealFolder() }
-        Button(text("Change Folder…", "更換資料夾⋯"), action: chooseFolder)
+        Button(text("Change Folder…", "更換資料夾⋯"), action: chooseFolder).disabled(model.isScanning)
         Spacer()
         Button(text("Remove…", "移除⋯"), action: removeFolder)
           .buttonStyle(TextButtonStyle(color: .red))
           .help(text("Stop using this folder. Your files are not deleted.", "停止使用此資料夾，檔案不會被刪除。"))
+          .disabled(model.isScanning)
       }
       .buttonStyle(SecondaryButtonStyle())
-      .disabled(model.isScanning)
     }
   }
 
@@ -108,12 +109,12 @@ struct LibraryScreen: View {
                      "Mac 變慢時可以暫停，準備好再按「繼續」。"))
       }
     } else if model.isScanning && !progress.isFindingFiles && progress.needsReading > 0 {
-      ProgressBar(fraction: Double(progress.parsed) / Double(progress.needsReading))
+      ProgressBar(fraction: Double(model.filesRead) / Double(model.filesToRead))
       HStack {
         Text(
           text(
-            "Reading files · \(progress.parsed) of \(progress.needsReading)",
-            "正在讀取檔案 · \(progress.parsed) / \(progress.needsReading)"))
+            "Reading files · \(model.filesRead) of \(model.filesToRead)",
+            "正在讀取檔案 · \(model.filesRead) / \(model.filesToRead)"))
         if let seconds = model.secondsRemaining {
           Text("· " + text("\(durationPhrase(seconds, text)) left", "剩\(durationPhrase(seconds, text))"))
             .foregroundStyle(.secondary)
@@ -177,7 +178,7 @@ struct LibraryScreen: View {
     switch model.scanStatus {
     case "ready", "scanning", "", awaitingApprovalStatus, notDownloadedStatus: nil
     case "some folders unavailable":
-      text("Some folders couldn't be opened.", "部分資料夾無法開啟。")
+      text("Some files or folders couldn't be opened.", "部分檔案或資料夾無法開啟。")
     case "low disk space":
       text(
         "Your Mac is almost full. Free up some space and reading continues by itself.",
