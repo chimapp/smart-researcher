@@ -104,8 +104,8 @@ struct LibraryScreen: View {
         }
         Spacer()
         Button(text("Pause", "暫停")) { model.pauseScan() }.buttonStyle(TextButtonStyle())
-          .help(text("Pause if your Mac feels slow. Reading continues by itself in 10 minutes.",
-                     "Mac 變慢時可以暫停，10 分鐘後會自動繼續。"))
+          .help(text("Pause if your Mac feels slow. Click Continue when you are ready.",
+                     "Mac 變慢時可以暫停，準備好再按「繼續」。"))
       }
     } else if model.isScanning && !progress.isFindingFiles && progress.needsReading > 0 {
       ProgressBar(fraction: Double(progress.parsed) / Double(progress.needsReading))
@@ -120,23 +120,20 @@ struct LibraryScreen: View {
         }
         Spacer()
         Button(text("Pause", "暫停")) { model.pauseScan() }.buttonStyle(TextButtonStyle())
-          .help(text("Pause if your Mac feels slow. Reading continues by itself in 10 minutes.",
-                     "Mac 變慢時可以暫停，10 分鐘後會自動繼續。"))
+          .help(text("Pause if your Mac feels slow. Click Continue when you are ready.",
+                     "Mac 變慢時可以暫停，準備好再按「繼續」。"))
       }
     } else if model.isScanning && model.showsCheckProgress {
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
         Text(text("Checking for new files…", "正在檢查新檔案⋯")).foregroundStyle(.secondary)
       }
-    } else if let pausedUntil = model.pausedUntil {
+    } else if model.isPaused {
       HStack {
         Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
-        Text(
-          text(
-            "Paused · continues at \(pausedUntil.formatted(date: .omitted, time: .shortened))",
-            "已暫停 · \(pausedUntil.formatted(date: .omitted, time: .shortened)) 自動繼續"))
+        Text(text("Reading paused", "已暫停讀取"))
         Spacer()
-        Button(text("Continue Now", "立即繼續")) { model.continueReading() }.buttonStyle(TextButtonStyle())
+        Button(text("Continue", "繼續")) { model.continueReading() }.buttonStyle(PrimaryButtonStyle())
       }
     } else if let waiting = model.pendingReading {
       HStack {

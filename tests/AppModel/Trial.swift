@@ -43,10 +43,12 @@ struct AppTrial {
     relaunched.scan(retryFailed: true)
     relaunched.pauseScan()
     try await waitUntil { !relaunched.isBusy }
-    let resumesAt = relaunched.pausedUntil ?? .distantPast
-    precondition(resumesAt.timeIntervalSinceNow > 500, "a pause resumes by itself in about 10 minutes")
-    relaunched.scan()
-    precondition(relaunched.pausedUntil == nil, "continuing clears the pause")
+    precondition(relaunched.isPaused)
+    relaunched.nextScan = .distantPast
+    relaunched.refreshStatus()
+    precondition(relaunched.isPaused && !relaunched.isScanning, "nothing starts by itself during a pause")
+    relaunched.continueReading()
+    precondition(!relaunched.isPaused, "continuing clears the pause")
     try await waitUntil { !relaunched.isBusy }
     precondition(relaunched.scanStatus == "ready", relaunched.scanStatus)
 
@@ -138,6 +140,41 @@ struct AppTrial {
     precondition(
       (try? relaunched.originalFile(for: citation)) == nil, "A changed PDF must not open")
 
+    // This reader opens files normally but never finishes a page image.
+    let stuckReader = Storage.folder.appendingPathComponent("stuck-reader")
+    try "#!/bin/sh\ncase \"$1\" in render|recognize) exec /bin/sleep 30;; esac\nexec '\(readerPath)' \"$@\"\n"
+      .write(to: stuckReader, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stuckReader.path)
+    let waitingPDF = folder.appendingPathComponent("Waiting.pdf")
+    let addedPDF = folder.appendingPathComponent("Added while paused.pdf")
+    let waitingPage = CGContext(waitingPDF as CFURL, mediaBox: &pageBox, nil)!
+    waitingPage.beginPDFPage(nil)
+    waitingPage.fill(CGRect(x: 50, y: 50, width: 200, height: 300))
+    waitingPage.endPDFPage()
+    waitingPage.closePDF()
+    let pausing = LibraryModel(reader: stuckReader, refreshesAutomatically: false)
+    try await waitUntil { pausing.progress.isRecognizing || (!pausing.isBusy && pausing.hasFolder) }
+    if !pausing.isScanning { pausing.scan(trigger: .user) }
+    try await waitUntil { pausing.progress.isRecognizing }
+    let pauseClicked = Date()
+    pausing.pauseScan()
+    try await waitUntil { !pausing.isBusy }
+    precondition(Date().timeIntervalSince(pauseClicked) < 3, "a pause does not wait for the pages being read")
+    precondition(pausing.isPaused)
+    try FileManager.default.copyItem(at: otherPDF, to: addedPDF)
+    pausing.scan(retryFailed: true, trigger: .user)
+    try await waitUntil { !pausing.isBusy }
+    precondition(
+      pausing.isPaused && pausing.checkOutcome?.added == 1 && pausing.readingToConfirm == nil
+        && pausing.pendingReading == nil, "a check during a pause adds new files and stays paused")
+    pausing.continueReading()
+    precondition(!pausing.isPaused, "continuing ends the pause")
+    try await waitUntil { pausing.progress.isRecognizing }
+    pausing.pauseScan()
+    try await waitUntil { !pausing.isBusy }
+    try FileManager.default.removeItem(at: waitingPDF)
+    try FileManager.default.removeItem(at: addedPDF)
+
     let restrictedPDF = folder.appendingPathComponent("Restricted.pdf")
     let restrictions = [kCGPDFContextOwnerPassword: "fictional-owner", kCGPDFContextAllowsCopying: false] as CFDictionary
     let restricted = CGContext(restrictedPDF as CFURL, mediaBox: &pageBox, restrictions)!
@@ -155,7 +192,7 @@ struct AppTrial {
     relaunched.switchCopyRestrictedReading(on: true)
     try await waitUntil { !relaunched.isBusy }
     precondition(
-      relaunched.readsCopyRestricted && relaunched.copyRestrictedFileCount == 0 && relaunched.pausedUntil == nil
+      relaunched.readsCopyRestricted && relaunched.copyRestrictedFileCount == 0 && !relaunched.isPaused
         && relaunched.searchableFiles == searchableBefore + 1, "confirming during a check reads it and carries on")
     relaunched.switchCopyRestrictedReading(on: false)
     try await waitUntil { !relaunched.isBusy }
@@ -183,6 +220,6 @@ struct AppTrial {
     precondition(removed && !FileManager.default.fileExists(atPath: Storage.folder.path), "uninstall removes app data")
     let pdfsAfter = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
     precondition(pdfsAfter == pdfsBefore, "uninstall leaves the PDFs untouched")
-    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
+    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
   }
 }

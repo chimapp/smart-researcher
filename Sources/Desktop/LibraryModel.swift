@@ -116,7 +116,6 @@ func estimatedReadingSeconds(count: Int, bytes: Int64, pagesToRecognize: Int = 0
     * speedFactor
 }
 
-private let pauseDuration: TimeInterval = 600
 private let errorLog = Logger(subsystem: "local.smartresearcher.pilot", category: "errors")
 private let speedFactorKey = "readingSpeedFactor"
 private let outcomeDisplaySeconds: UInt64 = 20
@@ -140,7 +139,8 @@ final class LibraryModel: ObservableObject {
   var pagesReadBeforeResuming = 0
   @Published var activity: BackgroundActivity?
   @Published var indexBytes: Int64 = 0
-  @Published var pausedUntil: Date?
+  /// Set by Pause and kept until the researcher continues, so nothing long starts by itself.
+  @Published var isPaused = false
   @Published var showsCheckProgress = false
   @Published var checkOutcome: CheckOutcome?
   @Published var pendingReading: ReadingEstimate?
@@ -165,7 +165,7 @@ final class LibraryModel: ObservableObject {
   @Published var hasSearched = false
   @Published var preview: Preview?
   private var activeScan: ScanCancellation?
-  private var nextScan = Date.distantPast
+  var nextScan = Date.distantPast
   private var filesApproved = false
   /// Pages read from their image are approved on their own: how many is known only after the files are read.
   private var pagesApproved = false
@@ -317,6 +317,7 @@ final class LibraryModel: ObservableObject {
   }
 
   func repairIndex() {
+    isPaused = false
     filesApproved = true
     pagesApproved = false
     runInBackground(.repairingIndex, retryFailed: true, trigger: .user) { _ = try Store.rebuildIndex() }
@@ -362,6 +363,7 @@ final class LibraryModel: ObservableObject {
   func switchCopyRestrictedReading(on switchingOn: Bool) {
     guard activity == nil, switchingPack == nil, !isSwitchingCopyRestricted else { return }
     isSwitchingCopyRestricted = true
+    let wasReading = isScanning
     activeScan?.cancel()
     Task {
       while isScanning { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -373,12 +375,14 @@ final class LibraryModel: ObservableObject {
       }.value
       isSwitchingCopyRestricted = false
       do { try reloadSummary() } catch { report(error) }
+      if wasReading { isPaused = false }
       scan(trigger: .user)
       if let failure { report(failure) }
     }
   }
 
   func startPendingReading() {
+    isPaused = false
     filesApproved = true
     pagesApproved = true
     pendingReading = nil
@@ -415,11 +419,12 @@ final class LibraryModel: ObservableObject {
       hasConnectedChatGPT = true
       UserDefaults.standard.set(true, forKey: connectedKey)
     }
-    if hasFolder && !isBusy && Date() >= nextScan { scan() }
+    if hasFolder && !isBusy && !isPaused && Date() >= nextScan { scan() }
   }
 
   /// Nil forgets the library.
   func chooseFolder(_ folder: URL?) {
+    isPaused = false
     filesApproved = folder != nil
     pagesApproved = false
     pendingReading = nil
@@ -440,19 +445,21 @@ final class LibraryModel: ObservableObject {
   func pauseScan() { activeScan?.cancel() }
 
   func continueReading() {
+    isPaused = false
     filesApproved = true
     pagesApproved = true
     scan(trigger: .user)
   }
 
+  /// A check asked for during a pause reads new files if that is quick, and leaves the long reading paused.
   func scan(retryFailed: Bool = false, trigger: ScanTrigger = .automatic) {
     guard !isBusy, hasFolder else { return }
+    let staysPaused = isPaused
     let cancellation = ScanCancellation()
     activeScan = cancellation
     progress = ScanProgress()
     readingStartedAt = nil
     recognitionStartedAt = nil
-    pausedUntil = nil
     isScanning = true
     showsCheckProgress = trigger == .user
     if trigger == .user { checkOutcome = nil }
@@ -469,10 +476,10 @@ final class LibraryModel: ObservableObject {
           let final = try Store(writable: true).scan(
             reader: reader, retryFailed: retryFailed, isCancelled: { cancellation.isCancelled },
             approveReading: { found in
-              (found.pagesToRecognize > 0 ? pagesWereApproved : filesWereApproved)
+              (!staysPaused && (found.pagesToRecognize > 0 ? pagesWereApproved : filesWereApproved))
                 || estimatedReadingSeconds(
                   count: found.needsReading, bytes: found.bytesToRead, pagesToRecognize: found.pagesToRecognize,
-                  speedFactor: factor) <= threshold
+                  speedFactor: factor) <= (staysPaused && found.pagesToRecognize > 0 ? 0 : threshold)
             }
           ) { update in
             Task { @MainActor in
@@ -508,8 +515,11 @@ final class LibraryModel: ObservableObject {
         if let readingStartedAt { learnSpeed(from: final, elapsed: Date().timeIntervalSince(readingStartedAt)) }
         filesApproved = false
         pagesApproved = false
+        isPaused = false
         pendingReading = nil
         if trigger == .user || final.needsReading > 0 { showOutcome(of: final) }
+      case .needsApproval(let found) where staysPaused:
+        if found.pagesToRecognize > 0 { showOutcome(of: found) }
       case .needsApproval(let found):
         let waiting = estimate(count: found.needsReading, bytes: found.bytesToRead, pagesToRecognize: found.pagesToRecognize)
         pendingReading = waiting
@@ -520,8 +530,8 @@ final class LibraryModel: ObservableObject {
       isScanning = false
       showsCheckProgress = false
       activeScan = nil
-      nextScan = Date().addingTimeInterval(cancellation.isCancelled ? pauseDuration : 60)
-      if cancellation.isCancelled { pausedUntil = nextScan }
+      nextScan = Date().addingTimeInterval(60)
+      if case .cancelled = end { isPaused = true }
       do {
         try reloadSummary()
         if case .failed(let failure?) = end { report(failure) }

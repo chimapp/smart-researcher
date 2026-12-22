@@ -132,9 +132,10 @@ func run() async throws {
   model.readsCopyRestricted = true
   try window("06-ready-copy-restricted-on-zh", chinese: true, advancedOptions: true)
   model.readsCopyRestricted = false
-  model.pausedUntil = Date().addingTimeInterval(600)
+  model.isPaused = true
+  try window("07-paused-zh", chinese: true)
   try window("07-paused")
-  model.pausedUntil = nil
+  model.isPaused = false
 
   model.problem = LibraryError(.folderUnavailable)
   try window("08-problem")

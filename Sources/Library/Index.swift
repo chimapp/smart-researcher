@@ -158,21 +158,23 @@ private func openDocument(_ url: URL) -> OpenedDocument? {
 }
 
 private func extractText(
-  _ document: OpenedDocument, format: DocumentFormat, reader: URL, allowsCopyRestricted: Bool
+  _ document: OpenedDocument, format: DocumentFormat, reader: URL, allowsCopyRestricted: Bool,
+  isCancelled: @escaping @Sendable () -> Bool
 ) -> Extraction {
   guard document.byteCount <= maxDocumentBytes, !document.sha256.isEmpty else {
     return Extraction(warning: "File exceeds 1 GB")
   }
   let output = runReaders(
     [readerProcess(reader, arguments: [format.rawValue] + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []), input: document.handle)],
-    maxSeconds: ReaderLimits.current.maxSeconds)
+    maxSeconds: ReaderLimits.current.maxSeconds, isCancelled: isCancelled)
   guard let json = output.json else { return Extraction(warning: output.stopReason) }
   return (try? JSONDecoder().decode(Extraction.self, from: json)) ?? Extraction(warning: "Reader stopped")
 }
 
 /// One reader draws the pages from the untrusted document; a second recognizes text in the pixels alone.
 private func recognizePages(
-  _ pages: [Int], of document: OpenedDocument, reader: URL, allowsCopyRestricted: Bool
+  _ pages: [Int], of document: OpenedDocument, reader: URL, allowsCopyRestricted: Bool,
+  isCancelled: @escaping @Sendable () -> Bool
 ) -> Recognition {
   let pixels = Pipe()
   let renderer = readerProcess(
@@ -182,7 +184,8 @@ private func recognizePages(
     input: document.handle)
   renderer.standardOutput = pixels
   let recognizer = readerProcess(reader, arguments: [recognizeCommand], input: pixels)
-  let output = runReaders([renderer, recognizer], maxSeconds: ReaderLimits.current.maxRecognitionSeconds)
+  let output = runReaders(
+    [renderer, recognizer], maxSeconds: ReaderLimits.current.maxRecognitionSeconds, isCancelled: isCancelled)
   guard let json = output.json else { return Recognition(warning: output.stopReason) }
   return (try? JSONDecoder().decode(Recognition.self, from: json)) ?? Recognition(warning: "Reader stopped")
 }
@@ -198,7 +201,10 @@ private func readerProcess(_ reader: URL, arguments: [String], input: Any) -> Pr
 }
 
 /// The last reader's JSON, or why the readers were stopped. Every reader must finish cleanly.
-private func runReaders(_ readers: [Process], maxSeconds: Double) -> (json: Data?, stopReason: String) {
+/// Cancelling stops them at once; the caller discards the result.
+private func runReaders(
+  _ readers: [Process], maxSeconds: Double, isCancelled: @escaping @Sendable () -> Bool
+) -> (json: Data?, stopReason: String) {
   let output = Pipe()
   readers.last?.standardOutput = output
   let limits = ReaderLimits.current
@@ -211,7 +217,9 @@ private func runReaders(_ readers: [Process], maxSeconds: Double) -> (json: Data
     let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
     timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
     timer.setEventHandler {
-      if Date().timeIntervalSince(started) > maxSeconds {
+      if isCancelled() {
+        for reader in readers { watchdog.kill(reader, reason: "Reading paused") }
+      } else if Date().timeIntervalSince(started) > maxSeconds {
         for reader in readers { watchdog.kill(reader, reason: "Reader timed out") }
       } else if processIDs.contains(where: { memoryFootprint(of: $0) > limits.maxMemoryBytes }) {
         for reader in readers { watchdog.kill(reader, reason: "File needs too much memory") }
@@ -272,7 +280,7 @@ private let documentInsert = "INSERT INTO documents(\(documentColumns)) VALUES(?
 
 extension Store {
   func scan(
-    reader: URL, retryFailed: Bool = false, isCancelled: () -> Bool = { false },
+    reader: URL, retryFailed: Bool = false, isCancelled: @escaping @Sendable () -> Bool = { false },
     approveReading: (ScanProgress) -> Bool = { _ in true },
     report: (ScanProgress) -> Void = { _ in }
   ) throws -> ScanProgress {
@@ -451,7 +459,8 @@ extension Store {
       progress.currentFile = url.lastPathComponent
       report(progress)
       let extraction = extractText(
-        opened, format: format, reader: reader, allowsCopyRestricted: allowsCopyRestricted)
+        opened, format: format, reader: reader, allowsCopyRestricted: allowsCopyRestricted,
+        isCancelled: isCancelled)
       progress.parsed += 1
       if isCancelled() { throw CancellationError() }
       let readerSawHashedBytes = extraction.sha256.isEmpty || extraction.sha256 == opened.sha256
@@ -565,7 +574,7 @@ extension Store {
 
   /// Reads waiting pages from their images in small batches, so quitting loses at most one batch.
   private func recognizeWaitingPages(
-    in folder: URL, reader: URL, progress: inout ScanProgress, isCancelled: () -> Bool,
+    in folder: URL, reader: URL, progress: inout ScanProgress, isCancelled: @escaping @Sendable () -> Bool,
     report: (ScanProgress) -> Void
   ) throws {
     progress.isRecognizing = true
@@ -599,7 +608,8 @@ extension Store {
         progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
         report(progress)
         let recognition = recognizePages(
-          batch, of: readable.opened, reader: reader, allowsCopyRestricted: allowsCopyRestricted)
+          batch, of: readable.opened, reader: reader, allowsCopyRestricted: allowsCopyRestricted,
+          isCancelled: isCancelled)
         if isCancelled() { throw CancellationError() }
         let textByPage = recognition.sha256 == sha256
           ? Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first }) : [:]
