@@ -52,7 +52,7 @@ struct AppTrial {
     try await waitUntil { !relaunched.isBusy }
     precondition(relaunched.scanStatus == "ready", relaunched.scanStatus)
 
-    relaunched.scan(retryFailed: true, trigger: .user)
+    relaunched.scan(retryFailed: true, trigger: .check)
     precondition(relaunched.showsCheckProgress, "a requested check shows that it is running")
     try await waitUntil { !relaunched.isBusy }
     precondition(relaunched.checkOutcome?.foundNothing == true, "a check with no changes says so")
@@ -63,7 +63,7 @@ struct AppTrial {
     else { throw LibraryError(.unexpected, "The fixture needs a second PDF") }
     try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: otherPDF.path)
     relaunched.longWorkThreshold = 0
-    relaunched.scan(trigger: .user)
+    relaunched.scan(trigger: .check)
     try await waitUntil { !relaunched.isBusy }
     precondition(
       relaunched.pendingReading?.count == 1 && relaunched.readingToConfirm != nil
@@ -75,7 +75,7 @@ struct AppTrial {
     relaunched.startPendingReading()
     try await waitUntil { !relaunched.isBusy }
     precondition(
-      relaunched.pendingReading == nil && relaunched.checkOutcome?.foundNothing == true
+      relaunched.pendingReading == nil && relaunched.checkOutcome == nil
         && relaunched.scanStatus == "ready", "consented reading finishes; a file saved again unchanged is not news")
 
     var pageBox = CGRect(x: 0, y: 0, width: 300, height: 400)
@@ -153,7 +153,7 @@ struct AppTrial {
     waitingPage.closePDF()
     let pausing = LibraryModel(reader: stuckReader, refreshesAutomatically: false)
     try await waitUntil { pausing.progress.isRecognizing || (!pausing.isBusy && pausing.hasFolder) }
-    if !pausing.isScanning { pausing.scan(trigger: .user) }
+    if !pausing.isScanning { pausing.scan(trigger: .reading) }
     try await waitUntil { pausing.progress.isRecognizing }
     let pauseClicked = Date()
     pausing.pauseScan()
@@ -161,14 +161,53 @@ struct AppTrial {
     precondition(Date().timeIntervalSince(pauseClicked) < 3, "a pause does not wait for the pages being read")
     precondition(pausing.isPaused)
     try FileManager.default.copyItem(at: otherPDF, to: addedPDF)
-    pausing.scan(retryFailed: true, trigger: .user)
+    pausing.scan(retryFailed: true, trigger: .check)
     try await waitUntil { !pausing.isBusy }
     precondition(
       pausing.isPaused && pausing.checkOutcome?.added == 1 && pausing.readingToConfirm == nil
         && pausing.pendingReading == nil, "a check during a pause adds new files and stays paused")
+    pausing.outcomeDisplaySeconds = 0.3
+    pausing.checkForNewFiles()
+    try await waitUntil { !pausing.isBusy }
+    try await waitUntil { pausing.checkOutcome == nil }
+    // Watches every moment, because a flash is over before an ordinary check of the end state.
     pausing.continueReading()
     precondition(!pausing.isPaused, "continuing ends the pause")
+    let continued = Date()
+    while Date().timeIntervalSince(continued) < 1.5 {
+      precondition(
+        pausing.isScanning && pausing.reading?.readsPages == true && !pausing.showsCheckProgress
+          && pausing.checkOutcome == nil && !pausing.canChangeFolder && pausing.canCheckForNewFiles,
+        "continuing shows only the progress bar, at once")
+      try await Task.sleep(nanoseconds: 2_000_000)
+    }
+    precondition(pausing.progress.isRecognizing)
+    pausing.outcomeDisplaySeconds = 1
+    pausing.checkForNewFiles()
+    while pausing.checkOutcome == nil {
+      precondition(
+        pausing.reading?.readsPages == true && pausing.showsCheckProgress,
+        "the progress bar stays while a check runs")
+      try await Task.sleep(nanoseconds: 2_000_000)
+    }
+    precondition(pausing.checkOutcome?.foundNothing == true && !pausing.showsCheckProgress)
+    pausing.outcomeDisplaySeconds = 2
+    let firstShown = Date()
+    pausing.checkForNewFiles()
+    precondition(pausing.checkOutcome == nil, "a new check clears the earlier message")
+    try await waitUntil { pausing.checkOutcome != nil }
+    while Date().timeIntervalSince(firstShown) < 2.3 {
+      precondition(pausing.checkOutcome != nil, "an earlier message's timer leaves the next message alone")
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    try await waitUntil { pausing.checkOutcome == nil }
+    pausing.outcomeDisplaySeconds = 8
+    pausing.pauseScan()
+    try await waitUntil { !pausing.isBusy }
+    pausing.checkForNewFiles()
+    pausing.continueReading()
     try await waitUntil { pausing.progress.isRecognizing }
+    precondition(!pausing.isPaused, "continuing during a check is not lost")
     precondition(pausing.canCheckForNewFiles, "a check is possible during hours of page reading")
     precondition(!pausing.canChangeFolder, "changing or removing the folder needs a pause first")
     let secondPDF = folder.appendingPathComponent("Added while reading.pdf")
@@ -288,11 +327,11 @@ struct AppTrial {
       CTLineCreateWithAttributedString(NSAttributedString(string: "A fictional saffron ledger from the archive")), restricted)
     restricted.endPDFPage()
     restricted.closePDF()
-    relaunched.scan(trigger: .user)
+    relaunched.scan(trigger: .check)
     try await waitUntil { !relaunched.isBusy }
     let searchableBefore = relaunched.searchableFiles
     precondition(relaunched.copyRestrictedFileCount == 1, "a copy-restricted PDF is offered, not read")
-    relaunched.scan(trigger: .user)
+    relaunched.scan(trigger: .check)
     relaunched.switchCopyRestrictedReading(on: true)
     try await waitUntil { !relaunched.isBusy }
     precondition(

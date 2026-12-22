@@ -81,18 +81,21 @@ func run() async throws {
   model.progress = ScanProgress(
     isFindingFiles: false, checked: 63, total: 402, parsed: 63, needsReading: 402,
     currentFile: "Fictional work 061.pdf")
-  model.readingStartedAt = Date().addingTimeInterval(-40)
+  model.reading = ReadingStatus(readsPages: false, done: 63, total: 402, secondsRemaining: 215)
   try window("03-reading")
   model.progress = ScanProgress(
     isFindingFiles: false, checked: 402, total: 402, parsed: 402, needsReading: 402,
     currentFile: "Fictional scanned lectures.pdf", isRecognizing: true, pagesToRecognize: 860, pagesRecognized: 216)
-  model.recognitionStartedAt = Date().addingTimeInterval(-90)
+  model.reading = ReadingStatus(readsPages: true, done: 216, total: 860, secondsRemaining: 268)
   try window("03-reading-pages")
   try window("03-reading-pages-zh", chinese: true)
   model.checkOutcome = CheckOutcome(added: 2, changed: 0, removed: 0)
   try window("03-reading-pages-after-check-zh", chinese: true)
   model.checkOutcome = nil
-  model.recognitionStartedAt = nil
+  model.showsCheckProgress = true
+  try window("03-reading-pages-checking-zh", chinese: true)
+  model.showsCheckProgress = false
+  model.reading = nil
 
   model.isScanning = false
   model.totalFiles = 402
@@ -111,6 +114,9 @@ func run() async throws {
 
   model.checkOutcome = CheckOutcome(added: 0, changed: 0, removed: 0)
   try window("05-checked-nothing-new")
+  model.showsCheckProgress = true
+  try window("05-checking")
+  model.showsCheckProgress = false
   model.checkOutcome = CheckOutcome(added: 3, changed: 1, removed: 1)
   try window("05-checked-changes-zh", chinese: true)
   model.checkOutcome = nil

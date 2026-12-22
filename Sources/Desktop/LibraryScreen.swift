@@ -64,13 +64,11 @@ struct LibraryScreen: View {
         Image(systemName: "folder.fill").font(.title3).foregroundStyle(Palette.accent)
         Text(folderName).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
         Spacer()
+        checkStatus
       }
+      .frame(minHeight: 22)
       folderStatus
-      if let outcome = model.checkOutcome, !model.isScanning || model.progress.isRecognizing {
-        Label(outcomePhrase(outcome, isUpToDate: !model.isPaused && !model.isScanning, text), systemImage: "checkmark")
-          .font(.callout).foregroundStyle(Palette.accent)
-      }
-      if model.hasFilesNotDownloaded && !model.isScanning { notDownloadedNotice }
+      if model.hasFilesNotDownloaded { notDownloadedNotice }
       if !model.fileWarnings.isEmpty { problemList }
       if model.copyRestrictedFileCount > 0 && !model.readsCopyRestricted { copyRestrictedNotice }
       Divider().padding(.vertical, 2)
@@ -93,48 +91,45 @@ struct LibraryScreen: View {
     }
   }
 
+  /// As tall as the progress bar and its text, so pausing and continuing move nothing below.
+  private static let progressHeight: CGFloat = 34
+
   private var pauseFirst: String {
     text("Pause the reading first, or wait until it finishes.", "請先暫停讀取，或等候讀取完成。")
   }
 
-  @ViewBuilder private var folderStatus: some View {
-    let progress = model.progress
-    if model.isScanning && progress.isRecognizing && progress.pagesToRecognize > 0 {
-      ProgressBar(fraction: Double(progress.pagesRecognized) / Double(progress.pagesToRecognize))
-      HStack {
-        Text(
-          text(
-            "Reading pages · \(progress.pagesRecognized) of \(progress.pagesToRecognize)",
-            "正在讀取頁面 · \(progress.pagesRecognized) / \(progress.pagesToRecognize)"))
-        if let seconds = model.secondsRemaining {
-          Text("· " + text("\(durationPhrase(seconds, text)) left", "剩\(durationPhrase(seconds, text))"))
-            .foregroundStyle(.secondary)
-        }
-        Spacer()
-        Button(text("Pause", "暫停")) { model.pauseScan() }.buttonStyle(TextButtonStyle())
-          .help(text("Pause if your Mac feels slow. Click Continue when you are ready.",
-                     "Mac 變慢時可以暫停，準備好再按「繼續」。"))
-      }
-    } else if model.isScanning && !progress.isFindingFiles && progress.needsReading > 0 {
-      ProgressBar(fraction: Double(model.filesRead) / Double(model.filesToRead))
-      HStack {
-        Text(
-          text(
-            "Reading files · \(model.filesRead) of \(model.filesToRead)",
-            "正在讀取檔案 · \(model.filesRead) / \(model.filesToRead)"))
-        if let seconds = model.secondsRemaining {
-          Text("· " + text("\(durationPhrase(seconds, text)) left", "剩\(durationPhrase(seconds, text))"))
-            .foregroundStyle(.secondary)
-        }
-        Spacer()
-        Button(text("Pause", "暫停")) { model.pauseScan() }.buttonStyle(TextButtonStyle())
-          .help(text("Pause if your Mac feels slow. Click Continue when you are ready.",
-                     "Mac 變慢時可以暫停，準備好再按「繼續」。"))
-      }
-    } else if model.isScanning && model.showsCheckProgress {
+  /// Sits beside the folder name, where appearing and disappearing moves nothing else.
+  @ViewBuilder private var checkStatus: some View {
+    if model.showsCheckProgress {
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
-        Text(text("Checking for new files…", "正在檢查新檔案⋯")).foregroundStyle(.secondary)
+        Text(text("Checking for new files…", "正在檢查新檔案⋯")).font(.callout).foregroundStyle(.secondary)
+      }
+      .fixedSize()
+    } else if let outcome = model.checkOutcome {
+      Label(outcomePhrase(outcome, text), systemImage: "checkmark")
+        .font(.callout).foregroundStyle(Palette.accent).lineLimit(1).layoutPriority(1)
+    }
+  }
+
+  @ViewBuilder private var folderStatus: some View {
+    if model.isScanning, !model.isPaused, let reading = model.reading {
+      ProgressBar(fraction: Double(reading.done) / Double(max(reading.total, 1)))
+      HStack {
+        Text(
+          reading.readsPages
+            ? text(
+              "Reading pages · \(reading.done) of \(reading.total)", "正在讀取頁面 · \(reading.done) / \(reading.total)")
+            : text(
+              "Reading files · \(reading.done) of \(reading.total)", "正在讀取檔案 · \(reading.done) / \(reading.total)"))
+        if let seconds = reading.secondsRemaining {
+          Text("· " + text("\(durationPhrase(seconds, text)) left", "剩\(durationPhrase(seconds, text))"))
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button(text("Pause", "暫停")) { model.pauseScan() }.buttonStyle(TextButtonStyle())
+          .help(text("Pause if your Mac feels slow. Click Continue when you are ready.",
+                     "Mac 變慢時可以暫停，準備好再按「繼續」。"))
       }
     } else if model.isPaused {
       HStack {
@@ -143,6 +138,7 @@ struct LibraryScreen: View {
         Spacer()
         Button(text("Continue", "繼續")) { model.continueReading() }.buttonStyle(PrimaryButtonStyle())
       }
+      .frame(minHeight: Self.progressHeight)
     } else if let waiting = model.pendingReading {
       HStack {
         Image(systemName: "clock").foregroundStyle(.secondary)
@@ -153,6 +149,9 @@ struct LibraryScreen: View {
         Spacer()
         Button(text("Start Reading", "開始讀取")) { model.startPendingReading() }.buttonStyle(PrimaryButtonStyle())
       }
+      .frame(minHeight: Self.progressHeight)
+    } else if model.isScanning && model.totalFiles == 0 {
+      Text(text("Looking for your files…", "正在尋找你的檔案⋯")).foregroundStyle(.secondary)
     } else if let problem = statusProblem {
       Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Palette.warning)
         .fixedSize(horizontal: false, vertical: true)

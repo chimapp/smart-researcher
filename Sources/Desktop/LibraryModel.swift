@@ -26,7 +26,16 @@ struct SubjectPackSwitch: Identifiable {
   var id: String { packID }
 }
 
-enum ScanTrigger { case automatic, user }
+/// Only a check the researcher asked for reports that it found nothing.
+enum ScanTrigger { case automatic, check, reading }
+
+/// The progress bar. It outlives a single scan, so continuing or checking for new files does not make it flash.
+struct ReadingStatus: Equatable {
+  var readsPages: Bool
+  var done: Int
+  var total: Int
+  var secondsRemaining: TimeInterval?
+}
 
 enum ConnectorCheck: Equatable {
   case checking
@@ -118,7 +127,9 @@ func estimatedReadingSeconds(count: Int, bytes: Int64, pagesToRecognize: Int = 0
 
 private let errorLog = Logger(subsystem: "local.smartresearcher.pilot", category: "errors")
 private let speedFactorKey = "readingSpeedFactor"
-private let outcomeDisplaySeconds: UInt64 = 20
+private let shortestVisibleCheck: TimeInterval = 0.8
+/// Reading a few files takes less than this and shows no progress bar.
+private let delayBeforeFileProgress: TimeInterval = 1
 private let connectedKey = "chatGPTHasSearched"
 /// Recent ChatGPT desktop builds use the Codex identifier.
 private let chatGPTBundleIDs = ["com.openai.chat", "com.openai.codex"]
@@ -143,6 +154,14 @@ final class LibraryModel: ObservableObject {
   @Published var isPaused = false
   @Published var showsCheckProgress = false
   @Published var checkOutcome: CheckOutcome?
+  @Published var reading: ReadingStatus?
+  var outcomeDisplaySeconds: TimeInterval = 8
+  private var outcomeDismissal: Task<Void, Never>?
+  /// Found by an automatic check that a click joined, so the click's own result includes it.
+  private var joinedOutcome: CheckOutcome?
+  private var joinsRunningCheck = false
+  /// Continue or Start Reading was clicked while a check was running.
+  private var readingRequested = false
   @Published var pendingReading: ReadingEstimate?
   @Published var readingToConfirm: ReadingEstimate?
   @Published var fullRereadToConfirm: ReadingEstimate?
@@ -184,16 +203,14 @@ final class LibraryModel: ObservableObject {
 
   var filesToRead: Int { max(progress.needsReading, filesToReadBeforePausing) }
   var filesRead: Int { filesToRead - progress.needsReading + progress.handled }
-  /// A quiet automatic check does not count, so buttons do not flicker every minute.
-  private var isVisiblyReading: Bool {
-    isScanning && (showsCheckProgress || progress.isRecognizing || progress.needsReading > 0)
-  }
+  /// A check does not count, so buttons do not flicker each time one runs.
+  private var isReading: Bool { isScanning && !isPaused && reading != nil }
   private var isSwitching: Bool { activity != nil || switchingPack != nil || isSwitchingCopyRestricted }
   var canCheckForNewFiles: Bool {
-    !isSwitching && !checkRequested && (!isVisiblyReading || progress.isRecognizing)
+    !isSwitching && !checkRequested && !showsCheckProgress && (!isReading || reading?.readsPages == true)
   }
   /// Changing or removing the folder discards what was read, so reading has to be paused first.
-  var canChangeFolder: Bool { !isSwitching && !isVisiblyReading }
+  var canChangeFolder: Bool { !isSwitching && !isReading }
 
   /// Nil until enough has been read to estimate the rest.
   var secondsRemaining: TimeInterval? {
@@ -231,7 +248,7 @@ final class LibraryModel: ObservableObject {
     guard activity == nil else { return }
     activity = kind
     Task {
-      let wasPaused = isPaused || isVisiblyReading
+      let wasPaused = isPaused || isReading
       await stopReading()
       clearResults()
       forgetReadingChoices()
@@ -269,6 +286,7 @@ final class LibraryModel: ObservableObject {
     pendingReading = nil
     readingToConfirm = nil
     checkOutcome = nil
+    reading = nil
   }
 
   var speedFactor: Double {
@@ -333,7 +351,7 @@ final class LibraryModel: ObservableObject {
     guard activity == nil else { return false }
     activity = .forgettingLibrary
     defer { activity = nil }
-    let wasPaused = isPaused || isVisiblyReading
+    let wasPaused = isPaused || isReading
     await stopReading()
     forgetReadingChoices()
     let failure = await Task.detached { () -> LibraryError? in
@@ -363,7 +381,7 @@ final class LibraryModel: ObservableObject {
   }
 
   func repairIndex() {
-    runInBackground(.repairingIndex, approvesFiles: true, retryFailed: true, trigger: .user) {
+    runInBackground(.repairingIndex, approvesFiles: true, retryFailed: true, trigger: .reading) {
       _ = try Store.rebuildIndex()
     }
   }
@@ -421,17 +439,18 @@ final class LibraryModel: ObservableObject {
       isSwitchingCopyRestricted = false
       do { try reloadSummary() } catch { report(error) }
       if wasReading { isPaused = false }
-      scan(trigger: .user)
+      scan(trigger: .reading)
       if let failure { report(failure) }
     }
   }
 
-  func startPendingReading() {
+  func startPendingReading() { startReading() }
+
+  private func startReading() {
     isPaused = false
     filesApproved = true
     pagesApproved = true
-    pendingReading = nil
-    scan(trigger: .user)
+    if isScanning { readingRequested = true } else { scan(trigger: .reading) }
   }
 
   func reloadSummary() throws {
@@ -470,7 +489,7 @@ final class LibraryModel: ObservableObject {
   /// Nil forgets the library.
   func chooseFolder(_ folder: URL?) {
     runInBackground(
-      folder == nil ? .forgettingLibrary : .preparingFolder, approvesFiles: folder != nil, trigger: .user
+      folder == nil ? .forgettingLibrary : .preparingFolder, approvesFiles: folder != nil, trigger: .reading
     ) {
       try Store(writable: true).chooseFolder(folder)
     }
@@ -486,23 +505,22 @@ final class LibraryModel: ObservableObject {
 
   func pauseScan() {
     checkRequested = false
+    readingRequested = false
     activeScan?.cancel()
   }
 
   /// Joins a quiet automatic check, and interrupts hours of page reading only for as long as the check takes.
   func checkForNewFiles() {
     guard canCheckForNewFiles else { return }
-    guard isScanning else { return scan(retryFailed: true, trigger: .user) }
+    guard isScanning else { return scan(retryFailed: true, trigger: .check) }
     checkRequested = true
-    if progress.isRecognizing { activeScan?.cancel() } else { showsCheckProgress = true }
+    joinsRunningCheck = !progress.isRecognizing
+    showsCheckProgress = true
+    checkOutcome = nil
+    if progress.isRecognizing { activeScan?.cancel() }
   }
 
-  func continueReading() {
-    isPaused = false
-    filesApproved = true
-    pagesApproved = true
-    scan(trigger: .user)
-  }
+  func continueReading() { startReading() }
 
   /// A check asked for during a pause reads new files if that is quick, and leaves the long reading paused.
   func scan(retryFailed: Bool = false, trigger: ScanTrigger = .automatic) {
@@ -514,9 +532,11 @@ final class LibraryModel: ObservableObject {
     readingStartedAt = nil
     recognitionStartedAt = nil
     isScanning = true
-    showsCheckProgress = trigger == .user
-    if trigger == .user { checkOutcome = nil }
-    problem = nil
+    showsCheckProgress = trigger == .check || (trigger == .reading && reading == nil)
+    if trigger == .check { checkOutcome = nil }
+    // An automatic check keeps a message in place until it knows better, so the window does not jump.
+    let problemBefore = problem?.code
+    if trigger != .automatic { problem = nil }
     let reader = reader
     let filesWereApproved = filesApproved
     let pagesWereApproved = pagesApproved
@@ -539,13 +559,27 @@ final class LibraryModel: ObservableObject {
               guard self.activeScan === cancellation else { return }
               if !update.isFindingFiles && update.needsReading > 0 && self.readingStartedAt == nil {
                 self.readingStartedAt = Date()
+                Task {
+                  try? await Task.sleep(nanoseconds: UInt64(delayBeforeFileProgress * 1_000_000_000))
+                  if self.activeScan === cancellation { self.showReading(trigger) }
+                }
               }
               if update.isRecognizing && self.recognitionStartedAt == nil {
-                if trigger == .user { self.showOutcome(of: update) }
                 self.recognitionStartedAt = Date()
                 self.pagesReadBeforeResuming = update.pagesRecognized
+                if self.checkRequested {
+                  cancellation.cancel()
+                } else {
+                  Task {
+                    if trigger == .check { await self.keepCheckVisible(since: startedAt) }
+                    guard self.activeScan === cancellation, !self.checkRequested else { return }
+                    self.showsCheckProgress = false
+                    self.showOutcome(of: update, trigger)
+                  }
+                }
               }
               self.progress = update
+              self.showReading(trigger)
             }
           }
           return .finished(final)
@@ -560,10 +594,8 @@ final class LibraryModel: ObservableObject {
         }
       }.value
       // A check that finishes instantly still shows its spinner long enough to be noticed.
-      let minimumVisible = 0.8 - Date().timeIntervalSince(startedAt)
-      if trigger == .user && minimumVisible > 0 {
-        try? await Task.sleep(nanoseconds: UInt64(minimumVisible * 1_000_000_000))
-      }
+      if showsCheckProgress { await keepCheckVisible(since: startedAt) }
+      var found: ScanProgress?
       switch end {
       case .finished(let final):
         if let readingStartedAt { learnSpeed(from: final, elapsed: Date().timeIntervalSince(readingStartedAt)) }
@@ -572,42 +604,91 @@ final class LibraryModel: ObservableObject {
         isPaused = false
         filesToReadBeforePausing = 0
         pendingReading = nil
-        if trigger == .user || final.needsReading > 0 { showOutcome(of: final) }
-      case .needsApproval(let found) where staysPaused:
-        if found.pagesToRecognize > 0 { showOutcome(of: found) }
-      case .needsApproval(let found):
-        let waiting = estimate(count: found.needsReading, bytes: found.bytesToRead, pagesToRecognize: found.pagesToRecognize)
-        pendingReading = waiting
-        if trigger == .user { readingToConfirm = waiting }
+        reading = nil
+        // Once page reading began, the result was already shown.
+        if recognitionStartedAt == nil || showsCheckProgress { found = final }
+      case .needsApproval(let waiting):
+        if waiting.pagesToRecognize > 0 { found = waiting }
+        if !staysPaused && !readingRequested {
+          reading = nil
+          pendingReading = estimate(
+            count: waiting.needsReading, bytes: waiting.bytesToRead, pagesToRecognize: waiting.pagesToRecognize)
+          if trigger != .automatic { readingToConfirm = pendingReading }
+        }
       case .cancelled:
+        pendingReading = nil
         filesToReadBeforePausing = progress.isRecognizing ? 0 : filesToRead
+        if joinsRunningCheck { found = progress }
       case .failed:
-        break
+        if !staysPaused { reading = nil }
+        joinedOutcome = nil
       }
       isScanning = false
       showsCheckProgress = false
       activeScan = nil
       nextScan = Date().addingTimeInterval(60)
       let checksAgain = checkRequested
+      var readsNext = readingRequested
+      if case .needsApproval = end {} else { readsNext = false }
+      readingRequested = false
       checkRequested = false
+      if checksAgain && joinsRunningCheck {
+        joinedOutcome = found.map { CheckOutcome(added: $0.added, changed: $0.changed, removed: $0.removed) }
+      } else if let found, !checksAgain {
+        if case .cancelled = end {} else { showOutcome(of: found, trigger) }
+      }
+      joinsRunningCheck = false
       if case .cancelled = end, !checksAgain { isPaused = true }
+      if case .failed = end {} else if problem?.code == problemBefore { problem = nil }
       do {
         try reloadSummary()
         if case .failed(let failure) = end {
-          if let failure { report(failure) } else if trigger == .user { report(LibraryError(.indexBusy)) }
+          if let failure { report(failure) } else if trigger != .automatic { report(LibraryError(.indexBusy)) }
         } else if checksAgain {
-          scan(retryFailed: true, trigger: .user)
+          scan(retryFailed: true, trigger: .check)
+        } else if readsNext {
+          scan(trigger: .reading)
         }
       } catch { report(error) }
     }
   }
 
-  private func showOutcome(of final: ScanProgress) {
-    let outcome = CheckOutcome(added: final.added, changed: final.changed, removed: final.removed)
+  private func keepCheckVisible(since startedAt: Date) async {
+    let remaining = shortestVisibleCheck - Date().timeIntervalSince(startedAt)
+    if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+  }
+
+  private func showReading(_ trigger: ScanTrigger) {
+    guard !isPaused, !progress.isFindingFiles else { return }
+    if progress.isRecognizing {
+      guard progress.pagesToRecognize > 0 else { return }
+      setReading(readsPages: true, done: progress.pagesRecognized, total: progress.pagesToRecognize)
+    } else if progress.needsReading > 0, let readingStartedAt {
+      let isExpected = reading.map { !$0.readsPages } ?? (trigger == .reading)
+      guard isExpected || Date().timeIntervalSince(readingStartedAt) >= delayBeforeFileProgress else { return }
+      setReading(readsPages: false, done: filesRead, total: filesToRead)
+      if !checkRequested { showsCheckProgress = false }
+    }
+  }
+
+  private func setReading(readsPages: Bool, done: Int, total: Int) {
+    let earlierEstimate = reading?.readsPages == readsPages ? reading?.secondsRemaining : nil
+    reading = ReadingStatus(
+      readsPages: readsPages, done: done, total: total, secondsRemaining: secondsRemaining ?? earlierEstimate)
+    pendingReading = nil
+  }
+
+  private func showOutcome(of found: ScanProgress, _ trigger: ScanTrigger) {
+    let outcome = CheckOutcome(
+      added: found.added + (joinedOutcome?.added ?? 0), changed: found.changed + (joinedOutcome?.changed ?? 0),
+      removed: found.removed + (joinedOutcome?.removed ?? 0))
+    joinedOutcome = nil
+    guard trigger == .check || !outcome.foundNothing else { return }
     checkOutcome = outcome
-    Task {
-      try? await Task.sleep(nanoseconds: outcomeDisplaySeconds * 1_000_000_000)
-      if checkOutcome == outcome { checkOutcome = nil }
+    outcomeDismissal?.cancel()
+    outcomeDismissal = Task {
+      try? await Task.sleep(nanoseconds: UInt64(outcomeDisplaySeconds * 1_000_000_000))
+      if !Task.isCancelled { checkOutcome = nil }
     }
   }
 
