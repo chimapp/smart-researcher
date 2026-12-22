@@ -1,0 +1,77 @@
+# Design and release targets
+
+What the app promises, why it is built this way, and what must hold before a release candidate. Build and test commands are in the [README](../../README.md); the workflow is in the [contributor guide](../../AGENTS.md).
+
+## Decisions
+
+| Decision | Choice | What would change it |
+|---|---|---|
+| Scope | Research and essays in any field. Discipline-specific features are optional subject packs that add no false matches elsewhere. | |
+| Conversation | Ordinary ChatGPT Desktop. Codex only for troubleshooting. | ChatGPT no longer supports local STDIO servers. |
+| Search | Keyword search in a local SQLite FTS5 index; excerpts on demand. | A test set shows keyword search misses paraphrases. Measure CPU, memory and download size before adding embeddings. |
+| Delivery | Ad hoc signed app: a disk image for downloads, a ZIP for updates. macOS blocks the first launch and the guide explains **Open Anyway**. | A Developer ID with Hardened Runtime and notarization, if the maintainer approves the cost. |
+| Updates | Sparkle 2, signed with the project's own EdDSA key. Feed on GitHub Pages, files on GitHub Releases. | |
+| Cost | The researcher's existing ChatGPT plan only. No model API calls, hosting for search, credits or new account. | |
+
+macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance. Never promise unlimited conversations or perfect recall.
+
+## What the researcher sees
+
+- **Install.** Drag the app onto Applications and allow it once with **Open Anyway**. Never use Terminal, remove quarantine attributes or turn off Gatekeeper.
+- **First run.** English and Traditional Chinese. Choose one folder; the app shows the file count, online-only items, time and free space, and asks before any work over a minute. Reading runs in the background with a progress bar.
+- **Pause.** A pause stops reading at once and lasts until **Continue**. Checking for new files works during reading and during a pause. Changing or removing the folder needs a pause first.
+- **Connection.** **Copy** buttons fill in what ChatGPT asks for: the absolute helper path, with no wrapper, arguments or version number, so updates keep it valid. **Test Connection** starts the helper and lists its tools; ChatGPT's last search is shown separately.
+- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. **Check a Source** opens the cited page or section and the original file.
+- **Help.** Files that cannot be read are listed with the reason. Problems show plain words, a next step and an [error code](error-codes.md), never a stack trace.
+
+## Tools and evidence
+
+| Read-only tool | Returns | Bounds |
+|---|---|---|
+| `search_library` | Ranked passages with short source IDs, folder, title and pages or sections; folder, author and reference filters | 6 hits across distinct works where possible, 600 characters each |
+| `read_passage` | Text with page or section boundaries, revision and extraction warnings | 6,000 characters with a continuation marker; adjoining pages on request |
+| `verify_quote` | Exact, normalized, recognized, multiple, unavailable or no match, with surrounding text | One document revision. Never certifies interpretation. |
+
+- Use strict input schemas, size caps and timeouts. Validate IDs and access on every request. No file paths, SQL or write tools. A model may ignore instructions, so test real behavior.
+- Return searchable-file counts, exclusions, stale state and truncation, so an incomplete search differs from a genuine empty result.
+- Label the PDF page and the printed page separately. Never infer printed numbers from an offset, label or filename.
+- Attribute a chapter to its own author, not the volume editor. Keep primary text, a scholar's interpretation and the student's proposal apart.
+
+**Subject packs.** A pack describes one field's references as data: works, abbreviations and one parser from a fixed set. DOI and ISBN are always on. Bible verses are off by default, so general libraries read book names as words.
+
+**Scanned pages.** PDF pages without usable text (empty, under 20 characters, or mostly private-use or replacement characters) are read from their image with Apple's on-device recognition after the text pass, at about 0.4 seconds a page on an M1. Each is read as Chinese with English, and again as English when no Han characters appear. Results are stored per page and file fingerprint, so no page is read twice. Such text is marked `recognized_from_scan`, and a quote found only there is `recognized`, never `exact`. Greek and Hebrew scans are not recognized.
+
+**Misread letter pairs.** Some fonts map a pair such as "ti" to an unrelated character, so "Continuity" is stored as "ConXnuity". A page with a capital or digit between lowercase letters is also read from its image. A word is replaced only when exactly one recognized word fits it; names such as GitHub stay.
+
+**Ranking.** A separate Porter-stem index finds other English word forms after exact ones, because stemming joins unrelated words such as general and generate. Quoted phrases stay exact. A line repeated at the edge of at least a quarter of a PDF's pages (five at least), or anywhere on half of them, is a running head: matches only there rank last, and excerpts omit it. Reading and quote checking keep the page text verbatim.
+
+## Data protection and reliability
+
+- **Permissions.** Read only the chosen folder. Check canonical paths and file identity, and refuse symlinks and escapes. Never require Full Disk Access.
+- **Untrusted documents.** Parse in a separate process with memory, size and time limits; a failed file never stops the queue. For scans, the process that parses the PDF only draws pixels and cannot write files; a second one recognizes text in those pixels and never sees the document. macOS 27 kills processes using the deprecated `sandbox_init` profiles, so OS isolation waits for App Sandbox in a Developer ID build. Document text is evidence, never instructions.
+- **Local content.** The index holds readable text. Keep it in the user's profile with per-user permissions. No analytics, prompt logging, documents or identifying paths in support reports. Never collect ChatGPT credentials.
+- **Cloud boundary.** Queries, filenames and returned text may reach OpenAI and stay in chat history. Say so before connecting. Exclude material barred by licence, ethics approval or university policy.
+- **Online-only files.** iCloud Drive, Google Drive and Dropbox placeholders are detected by their dataless flag and never opened, because that would start a download. A file that cannot be opened for a while keeps its saved text but is never quoted meanwhile.
+- **Recovery.** One index writer, transactional commits. Recover interrupted reading, and rebuild a damaged index without touching originals. A folder that cannot be found never empties the library.
+- **Removal.** **Remove…** empties the index and overwrites the freed space. **Uninstall** removes the index, preferences, caches and update downloads and moves the app to the Trash. Chats and the MCP entry are managed in ChatGPT.
+
+## Distribution and updates
+
+- Pin dependencies and review their licences and security findings. Sign nested code before the app. Keep the app name, bundle identifier, helper path and update key stable.
+- Follow [Releasing an update](releasing.md). Publish files before the feed, require signed archives, keep secrets out of CI, and get human approval for each release.
+- **First-download check.** On a clean standard account with Gatekeeper on, download in a browser and use **Open Anyway**. Verify the helper signature, bundled dependencies and first-run permissions, including a path with spaces and Chinese characters.
+- **Upgrade rehearsal.** Install version 1 from the download button, choose a test folder and connect once. Close the window and publish version 2. It must install without a manual check, reminder or administrator. Reboot, then ask a new question in the same conversation and confirm the helper path, folder access and citations. Test interruption, low disk space, paused reading, a skipped version and a bad feed.
+- **Support.** Name a maintainer and a backup. Repeat end-to-end checks after ChatGPT, macOS or MCP changes. If maintenance ends, publish the end date and removal instructions.
+
+## Acceptance targets
+
+These await measurement on a researcher's Mac, with consent before any real library material is used.
+
+- [ ] On a supported Mac with a standard account, first setup takes under ten minutes of effort excluding downloads and reading. After a reboot only ChatGPT is needed. No terminal, repeated setup or manual transfer of text.
+- [ ] The researcher independently completes three consecutive sessions including cross-folder follow-up and section revision, opens the original passage from a result and identifies a deliberately missing source.
+- [ ] Of 20 known searches across works, chapter authors, mixed languages and reference variants, at least 18 return the expected source in the first five results. Five no-answer cases are tested separately, and misleading answers recorded as defects. All of 30 sampled excerpts resolve to the same revision and page with no fabricated printed pagination. Retrieval is measured separately from ChatGPT's answers.
+- [ ] First useful results appear while reading continues. Warm search p95 is under two seconds on 50 representative queries. Reading stays under about 500 MB combined, with a single worker and negligible idle CPU. Disk growth, startup, battery impact and free space are measured, and ChatGPT and network time reported separately.
+- [ ] Online-only files, low storage, inaccessible, duplicate and changed files, crashes and interrupted updates cause no changes to originals and no excerpts from a removed folder. Hostile instructions, malformed arguments and attempts to read outside the library are tested with synthetic data.
+- [ ] The actual monthly renewal and allowance are inspected before and after a representative session. No API credentials, credit purchases or automatic reload. If usage runs out, the researcher knows when to resume.
+- [ ] Installation, automatic update, repair and reinstallation work without a new account or weakening macOS security. An upgrade preserves the connection and settings after restart. Uninstall leaves originals and manuscripts intact.
+- [ ] A named maintainer owns version checks, security alerts, key backups and incident response. All tutorial screens agree with the tested release.

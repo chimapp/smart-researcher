@@ -1,15 +1,15 @@
 # Smart Researcher contributor guide
 
-Build a native Mac companion that helps nontechnical PhD students in any field research and write essays from their own academic folders. Build field-neutral retrieval and citation first; discipline-specific features such as Bible verse references are optional subject packs. Keep the researcher's daily work in ordinary ChatGPT Desktop. See the [production plan](docs/plans/macos.md) and the [work queue](harness/tasks.json). Claude reads this guide via `CLAUDE.md`.
+Build a native Mac companion that helps nontechnical PhD students in any field research and write essays from their own academic folders. Build field-neutral retrieval and citation first; discipline-specific features such as Bible verse references are optional subject packs. Keep the researcher's daily work in ordinary ChatGPT Desktop. See the [design and release targets](docs/maintainers/design.md) and the [work queue](harness/tasks.json). Claude reads this guide via `CLAUDE.md`.
 
 ## Session workflow
 
-1. From the project root run `./scripts/project-git status -sb`, `make doctor` and `make status`. Preserve unrelated edits. Read the queue's recent results and the relevant plan sections before coding.
+1. From the project root run `./scripts/project-git status -sb`, `make doctor` and `make status`. Preserve unrelated edits. Read the queue's recent results and the relevant design sections before coding.
 2. Resume the active task in [harness/tasks.json](harness/tasks.json) or select the first feasible pending one. Set its status to `active`. Work in small changes with explicit acceptance criteria. Keep at most one task active.
 3. For changed behavior add a failing regression test or a reproducible manual check first. Implement, run the focused test and inspect the result. Use synthetic fixtures. Never use a real or private book collection as a CI fixture.
 4. Run `make check` during edits, `make ci` for every completed change and `make verify` on a Mac with the installed client. Review new files as well as diffs. Record what ran and what could not run.
 5. Mark `done` only when all criteria hold, and write a short `result` in the queue: what was verified, how, and what carries over to later gates. Use `blocked` and a `blocker` describing the prerequisite and retry step if external access is needed. Remove that field when resuming. Revisit blockers each session and continue independent work.
-   Keep the repository evergreen. Put lasting knowledge in the plan, README, maintainer guides or code, and never add dated logs, trial reports or handover notes. Git history and commit messages record what changed and when.
+   Keep the repository evergreen. Put lasting knowledge in the design page, README, maintainer guides or code, and never add dated logs, trial reports or handover notes. Git history and commit messages record what changed and when.
 6. Rerun `make check` and `make status` after updating the queue. Before a context reset, write the next command and any known failure in the active task's `result`, and replace it with the outcome once the task is done. Follow the owner's commit instructions. Review any staged changes before committing. Keep commits small and local. No push, release or account changes without explicit authorization.
 
 `make release-check` deliberately fails with open gates. It verifies pilot behavior and that every gate is done with a recorded result. Review those results and add real signing, distribution and update checks as those features land. Never weaken gates or report a manual pass on the strength of a runtime test.
