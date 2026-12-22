@@ -5,12 +5,18 @@ import CoreText
 import Foundation
 
 /// Development-only driver. Never bundled with the application.
-func writePDF(_ url: URL, pages: [String], author: String? = nil) throws {
+func writePDF(
+  _ url: URL, pages: [String], author: String? = nil, forbidsCopying: Bool = false, openPassword: String? = nil
+) throws {
   try FileManager.default.createDirectory(
     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
   var pageBox = CGRect(x: 0, y: 0, width: 600, height: 792)
-  let metadata = author.map { [kCGPDFContextAuthor as String: $0] as CFDictionary }
-  let context = CGContext(url as CFURL, mediaBox: &pageBox, metadata)!
+  var options = [String: Any]()
+  if let author { options[kCGPDFContextAuthor as String] = author }
+  if forbidsCopying || openPassword != nil { options[kCGPDFContextOwnerPassword as String] = "fictional-owner" }
+  if forbidsCopying { options[kCGPDFContextAllowsCopying as String] = false }
+  if let openPassword { options[kCGPDFContextUserPassword as String] = openPassword }
+  let context = CGContext(url as CFURL, mediaBox: &pageBox, options as CFDictionary)!
   let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
   for text in pages {
     context.beginPDFPage(nil)
@@ -129,11 +135,14 @@ do {
     struct PDFSpecification: Decodable {
       let pages: [String]
       let author: String?
+      let forbidsCopying: Bool?
+      let openPassword: String?
     }
     let specification = try JSONDecoder().decode(
       [String: PDFSpecification].self, from: FileHandle.standardInput.readToEnd() ?? Data())
     for (relativePath, pdf) in specification {
-      try writePDF(folder.appendingPathComponent(relativePath), pages: pdf.pages, author: pdf.author)
+      try writePDF(folder.appendingPathComponent(relativePath), pages: pdf.pages, author: pdf.author,
+        forbidsCopying: pdf.forbidsCopying ?? false, openPassword: pdf.openPassword)
     }
   case "write-scans":
     let specification = try JSONDecoder().decode(
@@ -156,6 +165,8 @@ do {
   case "repair": _ = try Store.rebuildIndex()
   case "status": print(try store.scanStatus())
   case "bible-on", "bible-off": try store.switchSubjectPack(biblePack.id, on: command == "bible-on")
+  case "copy-restricted-on", "copy-restricted-off":
+    try store.switchCopyRestrictedReading(on: command == "copy-restricted-on")
   default: exit(2)
   }
 } catch {

@@ -113,6 +113,7 @@ func run() async throws {
   model.checkOutcome = nil
 
   model.fileWarnings = [
+    FileWarning(path: "Shelf 5/Journal article.pdf", message: copyingRestrictedWarning),
     FileWarning(path: "Shelf 1/Scanned lecture notes.pdf", message: noTextWarning),
     FileWarning(path: "Shelf 2/Publisher edition.epub", message: "Locked or copying restricted"),
     FileWarning(path: "Shelf 3/Online only.pdf", message: notDownloadedWarning),
@@ -128,6 +129,9 @@ func run() async throws {
   model.switchedOnPacks = [biblePack.id]
   try window("06-ready-bible-on", advancedOptions: true)
   model.switchedOnPacks = []
+  model.readsCopyRestricted = true
+  try window("06-ready-copy-restricted-on-zh", chinese: true, advancedOptions: true)
+  model.readsCopyRestricted = false
   model.pausedUntil = Date().addingTimeInterval(600)
   try window("07-paused")
   model.pausedUntil = nil

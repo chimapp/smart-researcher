@@ -56,7 +56,9 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
   switch warning {
   case noTextWarning:
     text("Scanned pages only, no text to search", "只有掃描圖片，沒有可搜尋的文字")
-  case "Locked or copying restricted":
+  case copyingRestrictedWarning:
+    text("Marked “no copying”", "標示為不可複製")
+  case lockedWarning:
     text("Protected by the publisher", "受出版商保護")
   case notDownloadedWarning:
     text("Not downloaded to this Mac", "尚未下載到這部 Mac")
@@ -70,7 +72,7 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
     text("Pages file: export it as a Word file", "Pages 檔案：請匯出為 Word 檔")
   case "No text found":
     text("No text to search", "沒有可搜尋的文字")
-  case "File exceeds 256 MB", "Unsupported page count", "Text limit exceeded", "File needs too much memory",
+  case "File exceeds 1 GB", "File exceeds 256 MB", "Unsupported page count", "Text limit exceeded", "File needs too much memory",
     "Reader output too large":
     text("Too large to read", "檔案太大，無法讀取")
   case "Reader timed out":

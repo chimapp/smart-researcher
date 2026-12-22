@@ -7,6 +7,8 @@ import Vision
 
 let maxPageCount = 5000
 let maxTextBytes = 24 << 20
+/// PDFKit keeps every page it has read, so a long document is reopened after this many pages.
+let pagesPerOpenedDocument = 100
 /// Sections of formats without fixed pages stay near the size of a printed page.
 let sectionCharacterLimit = 3000
 
@@ -31,19 +33,38 @@ func printable(_ value: String, limit: Int = 240) -> String {
     .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-func extractPDF(_ bytes: Data) -> Extraction {
-  guard let document = PDFDocument(data: bytes) else { return Extraction(warning: "Unreadable PDF") }
-  guard !document.isLocked, document.allowsCopying else {
-    return Extraction(warning: "Locked or copying restricted")
-  }
+/// Standard input without loading it: a mapped file does not count towards the reader's memory limit.
+func documentBytes() -> Data? {
+  var info = stat()
+  guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0,
+    let mapped = mmap(nil, Int(info.st_size), PROT_READ, MAP_PRIVATE, STDIN_FILENO, 0), mapped != MAP_FAILED
+  else { return try? FileHandle.standardInput.readToEnd() }
+  return Data(bytesNoCopy: mapped, count: Int(info.st_size), deallocator: .none)
+}
+
+func extractPDF(_ bytes: Data, allowsCopyRestricted: Bool) -> Extraction {
+  guard var document = PDFDocument(data: bytes) else { return Extraction(warning: "Unreadable PDF") }
+  guard !document.isLocked else { return Extraction(warning: lockedWarning) }
+  let isCopyRestricted = !document.allowsCopying
+  guard allowsCopyRestricted || !isCopyRestricted else { return Extraction(warning: copyingRestrictedWarning) }
   guard document.pageCount > 0, document.pageCount <= maxPageCount else {
     return Extraction(warning: "Unsupported page count")
   }
+  func metadata(_ attribute: PDFDocumentAttribute) -> String {
+    printable(document.documentAttributes?[attribute] as? String ?? "")
+  }
+  let title = metadata(.titleAttribute), author = metadata(.authorAttribute)
+  let pageCount = document.pageCount
   var pages = [String]()
   var pageLabels = [String]()
   var pagesToRecognize = [Int]()
   var totalTextBytes = 0
-  for pageIndex in 0..<document.pageCount {
+  for pageIndex in 0..<pageCount {
+    if pageIndex > 0 && pageIndex % pagesPerOpenedDocument == 0 {
+      guard let reopened = autoreleasepool(invoking: { PDFDocument(data: bytes) }), reopened.pageCount == pageCount
+      else { return Extraction(warning: "Unreadable PDF") }
+      document = reopened
+    }
     var text = autoreleasepool {
       (document.page(at: pageIndex)?.string ?? "").replacingOccurrences(of: "\0", with: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,15 +77,12 @@ func extractPDF(_ bytes: Data) -> Extraction {
     guard totalTextBytes <= maxTextBytes else { return Extraction(warning: "Text limit exceeded") }
     pages.append(text)
     // PDFKit reports the physical number when the PDF defines no labels; keep only real labels.
-    let label = document.page(at: pageIndex)?.label ?? ""
+    let label = autoreleasepool { document.page(at: pageIndex)?.label ?? "" }
     pageLabels.append(label == String(pageIndex + 1) ? "" : String(label.prefix(32)))
   }
-  func metadata(_ attribute: PDFDocumentAttribute) -> String {
-    printable(document.documentAttributes?[attribute] as? String ?? "")
-  }
   return Extraction(
-    pages: pages, pageLabels: pageLabels, embeddedTitle: metadata(.titleAttribute),
-    embeddedAuthor: metadata(.authorAttribute), pagesToRecognize: pagesToRecognize)
+    pages: pages, pageLabels: pageLabels, embeddedTitle: title, embeddedAuthor: author,
+    pagesToRecognize: pagesToRecognize, isCopyRestricted: isCopyRestricted)
 }
 
 /// Fonts without a character map give private-use or replacement characters instead of words.
@@ -121,8 +139,9 @@ func recognizeText(on image: CGImage) -> String {
 }
 
 /// Writes the document's SHA-256, then each page as page, width and height (UInt32 little-endian) and its pixels.
-func renderPDFPages(_ bytes: Data, pageNumbers: [Int]) -> Bool {
-  guard let document = PDFDocument(data: bytes), !document.isLocked, document.allowsCopying,
+func renderPDFPages(_ bytes: Data, pageNumbers: [Int], allowsCopyRestricted: Bool) -> Bool {
+  guard let document = PDFDocument(data: bytes), !document.isLocked,
+    allowsCopyRestricted || document.allowsCopying,
     !pageNumbers.isEmpty, pageNumbers.count <= maxPagesPerRecognition,
     pageNumbers.allSatisfy({ (1...min(document.pageCount, maxPageCount)).contains($0) })
   else { return false }
@@ -433,7 +452,7 @@ func isCopyProtected(_ archive: inout ZipArchive) -> Bool {
 
 func extractEPUB(_ bytes: Data) -> Extraction {
   guard var archive = try? ZipArchive(bytes) else { return Extraction(warning: "Unreadable EPUB") }
-  if isCopyProtected(&archive) { return Extraction(warning: "Locked or copying restricted") }
+  if isCopyProtected(&archive) { return Extraction(warning: lockedWarning) }
   guard let container = try? archive.contents(of: "META-INF/container.xml"),
     let packagePath = firstMatch(
       "<rootfile\\b[^>]*full-path\\s*=\\s*\"([^\"]+)\"", in: String(decoding: container, as: UTF8.self)),
@@ -460,13 +479,13 @@ func extractEPUB(_ bytes: Data) -> Extraction {
 }
 
 /// Reads the document from standard input, an already opened read-only descriptor.
-func extractDocument(format: DocumentFormat) -> Extraction {
-  guard let bytes = try? FileHandle.standardInput.readToEnd(), !bytes.isEmpty else {
+func extractDocument(format: DocumentFormat, allowsCopyRestricted: Bool) -> Extraction {
+  guard let bytes = documentBytes(), !bytes.isEmpty else {
     return Extraction(warning: "Unreadable document")
   }
   var extraction: Extraction
   switch format {
-  case .pdf: extraction = extractPDF(bytes)
+  case .pdf: extraction = extractPDF(bytes, allowsCopyRestricted: allowsCopyRestricted)
   case .epub: extraction = extractEPUB(bytes)
   case .docx: extraction = extractWithTextSystem(bytes, as: .officeOpenXML)
   case .doc: extraction = extractWithTextSystem(bytes, as: .docFormat)
@@ -479,14 +498,15 @@ func extractDocument(format: DocumentFormat) -> Extraction {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
+let allowsCopyRestricted = arguments.last == allowCopyRestrictedOption
 restrictProcess(allowsFileWrites: arguments.first == recognizeCommand)
 if arguments.first == renderCommand {
   let pageNumbers = (arguments.dropFirst().first ?? "").split(separator: ",").compactMap { Int($0) }
-  let bytes = (try? FileHandle.standardInput.readToEnd()) ?? Data()
-  exit(renderPDFPages(bytes, pageNumbers: pageNumbers) ? 0 : 1)
+  let bytes = documentBytes() ?? Data()
+  exit(renderPDFPages(bytes, pageNumbers: pageNumbers, allowsCopyRestricted: allowsCopyRestricted) ? 0 : 1)
 } else if arguments.first == recognizeCommand {
   FileHandle.standardOutput.write(try JSONEncoder().encode(recognizeRenderedPages()))
 } else {
   let format = arguments.first.flatMap(DocumentFormat.init(rawValue:)) ?? .pdf
-  FileHandle.standardOutput.write(try JSONEncoder().encode(extractDocument(format: format)))
+  FileHandle.standardOutput.write(try JSONEncoder().encode(extractDocument(format: format, allowsCopyRestricted: allowsCopyRestricted)))
 }

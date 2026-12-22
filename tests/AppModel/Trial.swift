@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 import Foundation
 
 @main
@@ -138,6 +138,32 @@ struct AppTrial {
     precondition(
       (try? relaunched.originalFile(for: citation)) == nil, "A changed PDF must not open")
 
+    let restrictedPDF = folder.appendingPathComponent("Restricted.pdf")
+    let restrictions = [kCGPDFContextOwnerPassword: "fictional-owner", kCGPDFContextAllowsCopying: false] as CFDictionary
+    let restricted = CGContext(restrictedPDF as CFURL, mediaBox: &pageBox, restrictions)!
+    restricted.beginPDFPage(nil)
+    restricted.textPosition = CGPoint(x: 20, y: 200)
+    CTLineDraw(
+      CTLineCreateWithAttributedString(NSAttributedString(string: "A fictional saffron ledger from the archive")), restricted)
+    restricted.endPDFPage()
+    restricted.closePDF()
+    relaunched.scan(trigger: .user)
+    try await waitUntil { !relaunched.isBusy }
+    let searchableBefore = relaunched.searchableFiles
+    precondition(relaunched.copyRestrictedFileCount == 1, "a copy-restricted PDF is offered, not read")
+    relaunched.scan(trigger: .user)
+    relaunched.switchCopyRestrictedReading(on: true)
+    try await waitUntil { !relaunched.isBusy }
+    precondition(
+      relaunched.readsCopyRestricted && relaunched.copyRestrictedFileCount == 0 && relaunched.pausedUntil == nil
+        && relaunched.searchableFiles == searchableBefore + 1, "confirming during a check reads it and carries on")
+    relaunched.switchCopyRestrictedReading(on: false)
+    try await waitUntil { !relaunched.isBusy }
+    precondition(
+      !relaunched.readsCopyRestricted && relaunched.copyRestrictedFileCount == 1
+        && relaunched.searchableFiles == searchableBefore, "switching off forgets it")
+    try FileManager.default.removeItem(at: restrictedPDF)
+
     relaunched.chooseFolder(nil)
     try await waitUntil { !relaunched.isBusy }
     precondition(!relaunched.hasFolder)
@@ -157,6 +183,6 @@ struct AppTrial {
     precondition(removed && !FileManager.default.fileExists(atPath: Storage.folder.path), "uninstall removes app data")
     let pdfsAfter = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
     precondition(pdfsAfter == pdfsBefore, "uninstall leaves the PDFs untouched")
-    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, switches reference search, codes errors, forgets, tests the connector and uninstalls")
+    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
   }
 }

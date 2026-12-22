@@ -151,6 +151,9 @@ final class LibraryModel: ObservableObject {
   @Published var switchingPack: String?
   /// Set only when a switch is still running after a second, so quick switches show no spinner.
   @Published var isSwitchingPackSlowly = false
+  @Published var readsCopyRestricted = false
+  @Published var confirmingCopyRestricted = false
+  @Published var isSwitchingCopyRestricted = false
   private var savedPageCount = 0
   /// Work estimated above this many seconds waits for the user's consent.
   var longWorkThreshold: TimeInterval = 60
@@ -172,7 +175,8 @@ final class LibraryModel: ObservableObject {
   var hasFilesNotDownloaded: Bool {
     scanStatus == notDownloadedStatus || fileWarnings.contains { $0.message == notDownloadedWarning }
   }
-  var isBusy: Bool { activity != nil || isScanning || switchingPack != nil }
+  var copyRestrictedFileCount: Int { fileWarnings.filter { $0.message == copyingRestrictedWarning }.count }
+  var isBusy: Bool { activity != nil || isScanning || switchingPack != nil || isSwitchingCopyRestricted }
 
   /// Nil until enough has been read to estimate the rest.
   var secondsRemaining: TimeInterval? {
@@ -354,6 +358,26 @@ final class LibraryModel: ObservableObject {
     }
   }
 
+  /// Works while pages are being read: that reading stops, the choice is saved and reading carries on.
+  func switchCopyRestrictedReading(on switchingOn: Bool) {
+    guard activity == nil, switchingPack == nil, !isSwitchingCopyRestricted else { return }
+    isSwitchingCopyRestricted = true
+    activeScan?.cancel()
+    Task {
+      while isScanning { try? await Task.sleep(nanoseconds: 50_000_000) }
+      let failure = await Task.detached(priority: .userInitiated) { () -> LibraryError? in
+        do {
+          try Store(writable: true).switchCopyRestrictedReading(on: switchingOn)
+          return nil
+        } catch { return LibraryError.wrapping(error) }
+      }.value
+      isSwitchingCopyRestricted = false
+      do { try reloadSummary() } catch { report(error) }
+      scan(trigger: .user)
+      if let failure { report(failure) }
+    }
+  }
+
   func startPendingReading() {
     filesApproved = true
     pagesApproved = true
@@ -374,6 +398,7 @@ final class LibraryModel: ObservableObject {
     lastScan = ISO8601DateFormatter().date(from: try store.value(for: "lastScan"))
     scanStatus = try store.scanStatus()
     switchedOnPacks = Set(try store.enabledSubjectPacks().filter { !$0.isAlwaysOn }.map(\.id))
+    readsCopyRestricted = try store.readsCopyRestricted()
     savedPageCount = try store.savedPageCount()
     indexBytes = ["", "-wal"].reduce(0) { total, suffix in
       let file = Storage.indexFile.path + suffix

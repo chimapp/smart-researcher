@@ -239,6 +239,94 @@ def reader_limits(home):
     print("PASS: PDF reader killed on time and memory limits")
 
 
+def large_documents(home):
+    """PDFKit keeps every page it has read, so a long book needs far more memory than its file size."""
+    lab = Lab(home / "large", limits="60,300")
+    line = "Fictional estuary survey with tides, silt and reeds recorded by hand"
+    write_pdf(lab.library / "Long.pdf",
+              ["\n".join(f"{line} {page} {row}" for row in range(60)) for page in range(1, 1201)] + ["Closing heron page."])
+    padding = b"<< /Length %d >>\nstream\n%s\nendstream" % (260 << 20, bytes(260 << 20))
+    write_pdf(lab.library / "Heavy.pdf", ["Fictional kingfisher passage."], extra_objects=[padding])
+    with open(lab.library / "Oversized.pdf", "wb") as oversized:
+        oversized.truncate((1 << 30) + 1)
+    lab.driver("select")
+    lab.driver("scan", timeout=120)
+
+    def warnings():
+        with sqlite3.connect(lab.profile / "library.sqlite") as db:
+            return dict(db.execute("select path, warning from documents"))
+
+    expected = {"Long.pdf": "", "Heavy.pdf": "", "Oversized.pdf": "File exceeds 1 GB"}
+    assert warnings() == expected, warnings()
+    assert lab.search("heron")["matches"][0]["pdf_page"] == 1201, "pages keep their numbers across batches"
+    assert lab.search('"by hand 777 0"')["matches"][0]["pdf_page"] == 777
+
+    heavy_id = lab.source_ids("kingfisher")[0]
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        db.execute("delete from document_pages where source_id=?", (heavy_id,))
+        db.execute("update documents set page_count=0, sha256='', warning='File exceeds 256 MB' where source_id=?",
+                   (heavy_id,))
+        db.execute("alter table documents drop column copying_restricted")
+        db.execute("pragma user_version=9")
+    lab.driver("open")
+    assert lab.driver("scan", timeout=60) == "1", "only files an older version found too large are read again"
+    assert warnings() == expected, warnings()
+    assert lab.source_ids("kingfisher"), "a file an older version found too large is searchable after the upgrade"
+    print("PASS: long and heavy PDFs are read within the memory limit; older too-large results are read again")
+
+
+def copy_restricted(lab):
+    """The researcher's confirmation covers PDFs that open without a password, never locked ones."""
+    lab.library.mkdir(parents=True)
+    documents = {"Restricted.pdf": dict(pages=["Fictional saffron passage.", "Second saffron page."], forbidsCopying=True),
+                 "Locked.pdf": dict(pages=["Fictional turmeric passage."], forbidsCopying=True, openPassword="closed"),
+                 "Open.pdf": dict(pages=["Fictional paprika passage."])}
+    subprocess.run([DRIVER, "write", lab.library], env=lab.env, input=json.dumps(documents), text=True, check=True,
+                   timeout=30)
+    originals_before = checksums(lab.library)
+    restricted, locked = "Copying restricted by publisher", "Locked or copying restricted"
+
+    def warnings():
+        with sqlite3.connect(lab.profile / "library.sqlite") as db:
+            return dict(db.execute("select path, warning from documents"))
+
+    unread = {"Restricted.pdf": restricted, "Locked.pdf": locked, "Open.pdf": ""}
+    lab.choose_and_scan()
+    assert warnings() == unread, warnings()
+    assert not lab.search("saffron")["matches"], "nothing is read before the researcher confirms"
+
+    lab.driver("copy-restricted-on")
+    assert lab.driver("scan") == "1", "only the restricted PDF is read again"
+    assert warnings() == dict(unread, **{"Restricted.pdf": ""}), warnings()
+    match = lab.search("saffron")["matches"][0]
+    assert lab.invoke("read_passage", source_id=match["source_id"], page=1)["text"] == "Fictional saffron passage."
+    assert not lab.search("turmeric")["matches"], "a PDF that needs a password stays closed"
+    shutil.copy(lab.library / "Restricted.pdf", lab.library / "Restricted copy.pdf")
+    lab.driver("scan")
+    lab.driver("repair")
+    lab.driver("scan")
+    assert len(lab.search("saffron")["matches"]) == 2, "the choice outlives a rebuild"
+
+    lab.driver("copy-restricted-off")
+    assert not lab.search("saffron")["matches"], "switching off forgets the text at once"
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        assert not db.execute("select count(*) from text_search where body like '%saffron%'").fetchone()[0]
+    lab.driver("scan")
+    assert warnings() == dict(unread, **{"Restricted copy.pdf": restricted}), warnings()
+    assert lab.search("paprika")["matches"], "other files are unaffected"
+
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        db.execute("update documents set warning=? where path='Restricted.pdf'", (locked,))
+        db.execute("alter table documents drop column copying_restricted")
+        db.execute("pragma user_version=10")
+    lab.driver("open")
+    lab.driver("scan")
+    assert warnings()["Restricted.pdf"] == restricted, "an older index learns which PDFs can be offered"
+    (lab.library / "Restricted copy.pdf").unlink()
+    assert checksums(lab.library) == originals_before
+    print("PASS: copy-restricted PDFs are read only after confirmation, locked ones never, and switching off forgets them")
+
+
 class Listener:
     def __init__(self):
         self.sock = socket.socket()
@@ -425,6 +513,8 @@ def main():
             test(Lab(home / name))
         interrupted_scan(Lab(home / "interrupted"), slow_reader)
         reader_limits(home)
+        large_documents(home)
+        copy_restricted(Lab(home / "restricted"))
         low_disk(home / "disk")
         tampered_index_paths(Lab(home / "tampered"))
         provenance_and_paging(Lab(home / "provenance"))

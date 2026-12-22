@@ -125,7 +125,7 @@ func hexString(_ digest: SHA256.Digest) -> String {
   digest.map { String(format: "%02x", $0) }.joined()
 }
 
-let maxDocumentBytes: Int64 = 256 << 20
+let maxDocumentBytes: Int64 = 1 << 30
 
 struct OpenedDocument {
   let handle: FileHandle
@@ -157,22 +157,29 @@ private func openDocument(_ url: URL) -> OpenedDocument? {
   return OpenedDocument(handle: handle, sha256: hexString(hasher.finalize()), byteCount: info.st_size)
 }
 
-private func extractText(_ document: OpenedDocument, format: DocumentFormat, reader: URL) -> Extraction {
+private func extractText(
+  _ document: OpenedDocument, format: DocumentFormat, reader: URL, allowsCopyRestricted: Bool
+) -> Extraction {
   guard document.byteCount <= maxDocumentBytes, !document.sha256.isEmpty else {
-    return Extraction(warning: "File exceeds 256 MB")
+    return Extraction(warning: "File exceeds 1 GB")
   }
   let output = runReaders(
-    [readerProcess(reader, arguments: [format.rawValue], input: document.handle)],
+    [readerProcess(reader, arguments: [format.rawValue] + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []), input: document.handle)],
     maxSeconds: ReaderLimits.current.maxSeconds)
   guard let json = output.json else { return Extraction(warning: output.stopReason) }
   return (try? JSONDecoder().decode(Extraction.self, from: json)) ?? Extraction(warning: "Reader stopped")
 }
 
 /// One reader draws the pages from the untrusted document; a second recognizes text in the pixels alone.
-private func recognizePages(_ pages: [Int], of document: OpenedDocument, reader: URL) -> Recognition {
+private func recognizePages(
+  _ pages: [Int], of document: OpenedDocument, reader: URL, allowsCopyRestricted: Bool
+) -> Recognition {
   let pixels = Pipe()
   let renderer = readerProcess(
-    reader, arguments: [renderCommand, pages.map(String.init).joined(separator: ",")], input: document.handle)
+    reader,
+    arguments: [renderCommand, pages.map(String.init).joined(separator: ",")]
+      + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []),
+    input: document.handle)
   renderer.standardOutput = pixels
   let recognizer = readerProcess(reader, arguments: [recognizeCommand], input: pixels)
   let output = runReaders([renderer, recognizer], maxSeconds: ReaderLimits.current.maxRecognitionSeconds)
@@ -260,8 +267,8 @@ func titleKeywords(filename: String, title: String, author: String) -> String {
 }
 
 private let documentColumns =
-  "source_id,path,file_identity,title,page_count,warning,sha256,title_keywords,author,attribution"
-private let documentInsert = "INSERT INTO documents(\(documentColumns)) VALUES(?,?,?,?,?,?,?,?,?,?)"
+  "source_id,path,file_identity,title,page_count,warning,sha256,title_keywords,author,attribution,copying_restricted"
+private let documentInsert = "INSERT INTO documents(\(documentColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER))"
 
 extension Store {
   func scan(
@@ -335,7 +342,7 @@ extension Store {
         try run(
           documentInsert,
           [newSourceID(), path, identity, filename, "0", file.warning, "", filename, "",
-           foldedForMatching(filename)])
+           foldedForMatching(filename), "0"])
       }
       for document in indexed where !knownPaths.contains(document.path) {
         if document.sha256.isEmpty || document.pageCount == 0
@@ -365,6 +372,7 @@ extension Store {
       finished = true
       throw ReadingNeedsApproval(progress: progress)
     }
+    let allowsCopyRestricted = try readsCopyRestricted()
     var lastReport = Date()
     for path in documents.keys.sorted() {
       if isCancelled() { throw CancellationError() }
@@ -399,7 +407,7 @@ extension Store {
             documentInsert,
             [sourceID, path, identity, filename, "0",
              isNotDownloaded(url) ? notDownloadedWarning : unreadableWarning, "", filename, "",
-             foldedForMatching(filename)])
+             foldedForMatching(filename), "0"])
         }
         continue
       }
@@ -442,7 +450,8 @@ extension Store {
 
       progress.currentFile = url.lastPathComponent
       report(progress)
-      let extraction = extractText(opened, format: format, reader: reader)
+      let extraction = extractText(
+        opened, format: format, reader: reader, allowsCopyRestricted: allowsCopyRestricted)
       progress.parsed += 1
       if isCancelled() { throw CancellationError() }
       let readerSawHashedBytes = extraction.sha256.isEmpty || extraction.sha256 == opened.sha256
@@ -461,6 +470,7 @@ extension Store {
           [
             sourceID, path, identity, title, String(extraction.pages.count), warning,
             extraction.sha256.isEmpty ? "" : opened.sha256, keywords, author, foldedForMatching(keywords),
+            extraction.isCopyRestricted ? "1" : "0",
           ])
         try addPages(extraction.pages, labels: extraction.pageLabels, to: sourceID, keywords: keywords)
         try updateRunningHeads(of: sourceID)
@@ -560,6 +570,7 @@ extension Store {
   ) throws {
     progress.isRecognizing = true
     report(progress)
+    let allowsCopyRestricted = try readsCopyRestricted()
     let works = try run(
       """
       SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
@@ -587,7 +598,8 @@ extension Store {
         guard let readable else { break }
         progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
         report(progress)
-        let recognition = recognizePages(batch, of: readable.opened, reader: reader)
+        let recognition = recognizePages(
+          batch, of: readable.opened, reader: reader, allowsCopyRestricted: allowsCopyRestricted)
         if isCancelled() { throw CancellationError() }
         let textByPage = recognition.sha256 == sha256
           ? Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first }) : [:]
@@ -660,11 +672,11 @@ extension Store {
     keywords: String
   ) throws {
     let details = try run(
-      "SELECT page_count, warning FROM documents WHERE source_id=?", [original.sourceID])[0]
+      "SELECT page_count, warning, copying_restricted FROM documents WHERE source_id=?", [original.sourceID])[0]
     try run(
       documentInsert,
       [sourceID, path, identity, original.title, details[0], details[1], original.sha256, keywords,
-       original.author, foldedForMatching(keywords)])
+       original.author, foldedForMatching(keywords), details[2]])
     try run(
       "INSERT INTO document_pages SELECT ?, page, text_id, page_label, recognized FROM document_pages WHERE source_id=?",
       [sourceID, original.sourceID])

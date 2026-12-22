@@ -72,6 +72,7 @@ struct LibraryScreen: View {
       }
       if model.hasFilesNotDownloaded && !model.isScanning { notDownloadedNotice }
       if !model.fileWarnings.isEmpty { problemList }
+      if model.copyRestrictedFileCount > 0 && !model.readsCopyRestricted { copyRestrictedNotice }
       Divider().padding(.vertical, 2)
       HStack(spacing: 10) {
         Button(text("Check for New Files", "檢查新檔案")) { model.scan(retryFailed: true, trigger: .user) }
@@ -209,6 +210,8 @@ struct LibraryScreen: View {
           Divider()
           packRow(pack)
         }
+        Divider()
+        copyRestrictedRow
       }
     }
   }
@@ -231,6 +234,47 @@ struct LibraryScreen: View {
           set: { model.requestSubjectPack(pack.id, on: $0) })
       )
       .toggleStyle(.switch).labelsHidden().disabled(model.isBusy)
+    }
+  }
+
+  private var copyRestrictedRow: some View {
+    let title = text("Read PDFs marked “no copying”", "讀取標示為不可複製的 PDF")
+    return HStack(alignment: .top, spacing: 12) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+        Text(
+          text(
+            "Some publishers don’t allow copying from their PDFs. Turn this on only if your research use is allowed.",
+            "有些出版商不允許從 PDF 複製內容。請只在你的研究用途獲准時開啟。")
+        ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer()
+      if model.isSwitchingCopyRestricted { ProgressView().controlSize(.small) }
+      Toggle(
+        title,
+        isOn: Binding(
+          get: { model.readsCopyRestricted },
+          set: { switchingOn in
+            if switchingOn { model.confirmingCopyRestricted = true } else { model.switchCopyRestrictedReading(on: false) }
+          })
+      )
+      .toggleStyle(.switch).labelsHidden().disabled(model.isSwitchingCopyRestricted || model.switchingPack != nil)
+    }
+  }
+
+  /// Offered beside the list, because few people would look for a switch in Advanced options.
+  private var copyRestrictedNotice: some View {
+    let count = model.copyRestrictedFileCount
+    return HStack(spacing: 10) {
+      Text(
+        text(
+          count == 1 ? "1 PDF is marked “no copying” by its publisher." : "\(count) PDFs are marked “no copying” by their publishers.",
+          "\(count) 個 PDF 被出版商標示為不可複製。")
+      ).fixedSize(horizontal: false, vertical: true)
+      Spacer()
+      if model.isSwitchingCopyRestricted { ProgressView().controlSize(.small) }
+      Button(count == 1 ? text("Read It…", "讀取⋯") : text("Read Them…", "讀取⋯")) { model.confirmingCopyRestricted = true }
+        .buttonStyle(SecondaryButtonStyle()).disabled(model.isSwitchingCopyRestricted)
     }
   }
 

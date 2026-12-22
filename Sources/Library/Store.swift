@@ -85,9 +85,12 @@ final class IndexLock {
 /// Comma-separated optional subject packs that are switched on.
 let switchedOnPacksKey = "subject_packs"
 
+/// "1" once the researcher confirmed reading PDFs that open normally but forbid copying.
+let readsCopyRestrictedKey = "reads_copy_restricted"
+
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 9
+  static let schemaVersion = 11
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -119,10 +122,12 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && (6...8).contains(version) {
+      if hasOutdatedSchema && (6...10).contains(version) {
         if version == 6 { try addPageRecognition() }
         if version <= 7 { try queueMisreadLetterPairs() }
-        try addWordFormsAndRunningHeads()
+        if version <= 8 { try addWordFormsAndRunningHeads() }
+        if version <= 9 { try rereadLargeFiles() }
+        try separateCopyRestrictedPDFs()
       }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
@@ -138,7 +143,8 @@ final class Store {
           source_id TEXT UNIQUE NOT NULL, path TEXT PRIMARY KEY, file_identity TEXT NOT NULL,
           title TEXT NOT NULL, page_count INTEGER NOT NULL, warning TEXT NOT NULL,
           sha256 TEXT NOT NULL, title_keywords TEXT NOT NULL, author TEXT NOT NULL,
-          attribution TEXT NOT NULL, running_heads TEXT NOT NULL DEFAULT '')
+          attribution TEXT NOT NULL, running_heads TEXT NOT NULL DEFAULT '',
+          copying_restricted INTEGER NOT NULL DEFAULT 0)
       """)
     try run("CREATE INDEX IF NOT EXISTS documents_by_sha256 ON documents(sha256)")
     try run(
@@ -225,6 +231,28 @@ final class Store {
       for pdf in try run("SELECT source_id FROM documents WHERE lower(path) LIKE '%.pdf'") {
         try updateRunningHeads(of: pdf[0])
       }
+      try run("PRAGMA user_version=9")
+    }
+  }
+
+  /// Version 9 gave up on files over 256 MB and long PDFs; they are read again on the next check.
+  private func rereadLargeFiles() throws {
+    try transaction {
+      try run(
+        """
+        UPDATE documents SET file_identity='', sha256=''
+        WHERE warning IN ('File exceeds 256 MB', 'File needs too much memory')
+        """)
+      try run("PRAGMA user_version=10")
+    }
+  }
+
+  /// Version 10 listed PDFs that forbid copying like locked ones; reading them again tells which can be offered.
+  private func separateCopyRestrictedPDFs() throws {
+    try transaction {
+      try run("ALTER TABLE documents ADD COLUMN copying_restricted INTEGER NOT NULL DEFAULT 0")
+      try run(
+        "UPDATE documents SET file_identity='', sha256='' WHERE warning=? AND lower(path) LIKE '%.pdf'", [lockedWarning])
       try run("PRAGMA user_version=\(Store.schemaVersion)")
     }
     hasOutdatedSchema = false
@@ -301,12 +329,15 @@ final class Store {
     try Storage.createPrivateFolder()
     guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
     return try withExtendedLifetime(lock) {
-      let switchedOnPacks = (try? Store(writable: true))?.switchedOnPacksToKeep() ?? ""
+      let previous = try? Store(writable: true)
+      let switchedOnPacks = previous?.switchedOnPacksToKeep() ?? ""
+      let readsCopyRestricted = (try? previous?.readsCopyRestricted()) ?? false
       for suffix in ["", "-wal", "-shm"] {
         try? FileManager.default.removeItem(atPath: Storage.indexFile.path + suffix)
       }
       let store = try Store(writable: true)
       try store.keepSwitchedOnPacks(switchedOnPacks)
+      if readsCopyRestricted { try store.setValue("1", for: readsCopyRestrictedKey) }
       if let saved = SavedFolder.load() {
         let folder = URL(fileURLWithPath: saved.path, isDirectory: true)
         let unchanged = fileIdentity(folder, isDirectory: true) == saved.identity
@@ -418,8 +449,10 @@ final class Store {
       try run("DELETE FROM page_texts")
       try run("DELETE FROM documents")
       let switchedOnPacks = switchedOnPacksToKeep()
+      let readsCopyRestricted = try readsCopyRestricted()
       try run("DELETE FROM state")
       try keepSwitchedOnPacks(switchedOnPacks)
+      if readsCopyRestricted { try setValue("1", for: readsCopyRestrictedKey) }
       if let resolved, let identity {
         try setValue(resolved.path, for: "root")
         try setValue(identity, for: "identity")
@@ -436,14 +469,40 @@ final class Store {
     }
   }
 
+  func readsCopyRestricted() throws -> Bool { try value(for: readsCopyRestrictedKey) == "1" }
+
+  /// The next check reads the affected PDFs. Switching off forgets their text at once.
+  func switchCopyRestrictedReading(on switchingOn: Bool) throws {
+    guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
+    try withExtendedLifetime(lock) {
+      try transaction {
+        try setValue(switchingOn ? "1" : "0", for: readsCopyRestrictedKey)
+        if !switchingOn {
+          for document in try run("SELECT source_id FROM documents WHERE copying_restricted=1") {
+            try removePages(ofDocument: document[0])
+          }
+          try run(
+            "UPDATE documents SET page_count=0, copying_restricted=0, running_heads='', warning=? WHERE copying_restricted=1",
+            [copyingRestrictedWarning])
+        }
+        try run("UPDATE documents SET file_identity='', sha256='' WHERE warning=?", [copyingRestrictedWarning])
+      }
+    }
+  }
+
   /// Caller holds a transaction.
   func removeDocument(_ sourceID: String) throws {
+    try removePages(ofDocument: sourceID)
+    try run("DELETE FROM documents WHERE source_id=?", [sourceID])
+  }
+
+  /// Caller holds a transaction.
+  private func removePages(ofDocument sourceID: String) throws {
     let textIDs = try run(
       "SELECT DISTINCT text_id FROM document_pages WHERE source_id=?", [sourceID]
     ).map { $0[0] }
     try run("DELETE FROM document_pages WHERE source_id=?", [sourceID])
     try run("DELETE FROM pages_to_recognize WHERE source_id=?", [sourceID])
-    try run("DELETE FROM documents WHERE source_id=?", [sourceID])
     for textID in textIDs { try releaseText(textID) }
   }
 
@@ -529,9 +588,15 @@ let unreadableFormatWarnings = [
   "gdoc": googleDocsWarning, "pages": pagesWarning,
 ]
 
+/// Needs a password or a bookshop's licence; never read.
+let lockedWarning = "Locked or copying restricted"
+/// Opens without a password; read only once the researcher confirms.
+let copyingRestrictedWarning = "Copying restricted by publisher"
 let noTextWarning = "No text found · check scan"
 let awaitingRecognitionWarning = "Scanned pages not read yet"
 let renderCommand = "render"
+/// Last argument of the reader.
+let allowCopyRestrictedOption = "allow-copy-restricted"
 let recognizeCommand = "recognize"
 let maxPageImageSide = 3000
 let maxRecognizedPageCharacters = 20_000
@@ -618,6 +683,7 @@ extension Extraction {
     warning = try values.decodeIfPresent(String.self, forKey: .warning) ?? ""
     sha256 = try values.decodeIfPresent(String.self, forKey: .sha256) ?? ""
     pagesToRecognize = try values.decodeIfPresent([Int].self, forKey: .pagesToRecognize) ?? []
+    isCopyRestricted = try values.decodeIfPresent(Bool.self, forKey: .isCopyRestricted) ?? false
   }
 }
 
@@ -630,4 +696,5 @@ struct Extraction: Codable {
   var sha256 = ""
   /// Physical page numbers, not the PDF's own labels.
   var pagesToRecognize: [Int] = []
+  var isCopyRestricted = false
 }
