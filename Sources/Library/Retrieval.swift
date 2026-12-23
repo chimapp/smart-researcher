@@ -19,6 +19,8 @@ struct Hit: Identifiable {
   /// Pages of this book that mention the search, or nil for a hit that is not a search result.
   var matchingPages: Int?
   var matchingPagesIsMinimum = false
+  /// A quoted phrase starts on this page and ends on the next.
+  var continuesOnNextPage = false
   /// The searched word this page lacks, when it is only a partial match.
   var missingWord = ""
   var id: String { "\(sourceID):\(page)" }
@@ -96,7 +98,7 @@ extension Store {
     let validated = try validatedSourceID(sourceID)
     guard
       let document = try run(
-        "SELECT path,file_identity,warning FROM documents WHERE source_id=?", [validated]
+        "SELECT path,file_identity,warning,running_heads FROM documents WHERE source_id=?", [validated]
       ).first,
       (try? verifiedFile(in: folder, relativePath: document[0], expectedIdentity: document[1])) != nil
     else {
@@ -111,10 +113,15 @@ extension Store {
       WHERE p.source_id=? ORDER BY p.page
       """, [validated]
     )
-    let check = checkQuote(quote, pages: pages.map { (number: Int($0[0]) ?? 0, text: $0[1]) })
+    let check = checkQuote(
+      quote, pages: pages.map { (number: Int($0[0]) ?? 0, text: $0[1]) }, runningHeads: storedHeadingKeys(document[3]))
     let recognizedPages = Set(pages.filter { $0[2] == "1" }.compactMap { Int($0[0]) })
     // Recognized text can misread letters, so only the page image can confirm the wording.
-    let foundOnlyInScans = !check.pages.isEmpty && check.pages.allSatisfy(recognizedPages.contains)
+    let runsOverPageBreak = check.occurrences.contains(where: \.continuesOnNextPage)
+    let scannedMatches = check.pages.filter {
+      recognizedPages.contains($0) || (runsOverPageBreak && recognizedPages.contains($0 + 1))
+    }
+    let foundOnlyInScans = !check.pages.isEmpty && scannedMatches.count == check.pages.count
     let outcome =
       check.pages.isEmpty ? "none" : foundOnlyInScans ? "recognized" : check.differences.isEmpty ? "exact" : "normalized"
     let isRepeated = check.pages.count > 1 || check.occurrences.count > 1
@@ -134,7 +141,6 @@ extension Store {
     ]
     if !document[2].isEmpty { result["warning"] = document[2] }
     if !check.differences.isEmpty { result["ignored_differences"] = check.differences.map(\.rawValue) }
-    let scannedMatches = check.pages.filter(recognizedPages.contains)
     if !scannedMatches.isEmpty { result["recognized_from_scan_pages"] = Array(scannedMatches.prefix(20)) }
     return result
   }

@@ -2,8 +2,12 @@ import Foundation
 
 private let excerptRadius = 260
 
+private func onOneLine(_ text: String) -> String {
+  withPlainLetters(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+}
+
 func excerpt(of body: String, around citedAs: String) -> String {
-  let flattened = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  let flattened = onOneLine(body)
   guard let found = flattened.range(of: citedAs.split(whereSeparator: \.isWhitespace).joined(separator: " "))
   else { return String(flattened.prefix(excerptRadius * 2)) }
   let start = flattened.index(found.lowerBound, offsetBy: -excerptRadius, limitedBy: flattened.startIndex)
@@ -16,29 +20,42 @@ func excerpt(of body: String, around citedAs: String) -> String {
 
 /// FTS snippets ignore matches found only in the folded columns.
 func excerptShowingTerms(snippet: String, body: String, terms: [String]) -> String {
-  let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
-  guard !terms.isEmpty, !terms.contains(where: { snippet.range(of: $0, options: options) != nil })
-  else { return snippet }
-  let flattened = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-  guard let found = terms.lazy.compactMap({ flattened.range(of: $0, options: options) }).first
-  else { return snippet }
+  let snippet = withPlainLetters(snippet)
+  guard !terms.isEmpty, !terms.contains(where: { rangeOfWordForm($0, in: snippet) != nil }) else { return snippet }
+  let flattened = onOneLine(body)
+  guard let found = terms.lazy.compactMap({ rangeOfWordForm($0, in: flattened) }).first else { return snippet }
   return excerpt(of: flattened, around: String(flattened[found]))
 }
 
 /// Finds a term, or for an English word another form of it, such as "condition" for "conditions".
 func rangeOfWordForm(_ term: String, in text: String) -> Range<String.Index>? {
   let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
-  guard term.unicodeScalars.allSatisfy({ $0.isASCII }) else { return text.range(of: term, options: options) }
+  guard term.unicodeScalars.allSatisfy({ $0.isASCII }) else {
+    return text.range(of: term, options: options) ?? rangeOfWrappedWord(term, from: "", in: text)
+  }
   let sharedStart = term.count > 4 ? String(term.prefix(max(4, (term.count + 1) / 2))) : term
   for wordStart in [term, sharedStart] {
     if let found = text.range(of: "\\b" + NSRegularExpression.escapedPattern(for: wordStart),
       options: options.union(.regularExpression)) { return found }
   }
-  return nil
+  return rangeOfWrappedWord(term, from: "\\b", in: text)
+}
+
+/// Finds a word that continues on the next line, with a hyphen or, in Chinese and Japanese, without one.
+private func rangeOfWrappedWord(_ term: String, from start: String, in text: String) -> Range<String.Index>? {
+  var pattern = start
+  for (index, character) in zip(term.indices, term) {
+    if index != term.startIndex {
+      let isUnspaced = character.unicodeScalars.first.map(isUnspacedScript) ?? false
+      pattern += isUnspaced ? "\\s?" : "(?:[-\u{2010}\u{00AD}]\\s+)?"
+    }
+    pattern += NSRegularExpression.escapedPattern(for: String(character))
+  }
+  return text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
 }
 
 func excerpt(of body: String, aroundAnyOf terms: [String]) -> String {
-  let flattened = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  let flattened = onOneLine(body)
   guard let found = terms.lazy.compactMap({ rangeOfWordForm($0, in: flattened) }).first
   else { return String(flattened.prefix(excerptRadius * 2)) }
   return excerpt(of: flattened, around: String(flattened[found]))

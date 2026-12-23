@@ -34,8 +34,8 @@ private func referenceDescription(_ packs: [SubjectPack]) -> String {
 private func tools(packs: [SubjectPack]) -> [JSONObject] { [
   toolDefinition(
     "search_library",
-    "Search the user's Academic Folder, which they may call their library, books, papers or readings; ChatGPT's own Library of uploaded files is separate. Every word of query must be on the page, title or author, so use 1 to 4 keywords; other forms of an English word also match. Put exact phrases in double quotes. It matches words, not meaning: in the same call, pass synonyms or translations as other_wordings, each a full alternative query. Returns the total matching_books, up to six passages from the best books, then other_books without passages. To list every book, pass next_cursor as cursor with the same arguments until it is absent. To see more of one book, pass its source_id. missing_word marks a partial match, which matching_books leaves out. matching_pages 0 means only the title or a heading matched. unavailable_hits means some matching files could not be opened. Optional filters: folder substring, author (unverified) and "
-      + referenceDescription(packs) + ". pdf_page is the physical PDF page; unverified_page_label may differ from the printed page. Files without fixed pages give section and chapter: cite those, never a page number. recognized_from_scan text may misread letters, so tell the researcher to check the page. Use read_passage for full context before quoting.",
+    "Search the user's Academic Folder, which they may call their library, books, papers or readings; ChatGPT's own Library of uploaded files is separate. Every word of query must be on the page, title or author, so use 1 to 4 keywords; other forms of an English word also match. Put exact phrases in double quotes. It matches words, not meaning: in the same call, pass up to \(maxWordings - 1) synonyms, translations or other spellings (colour and color, 學習 and 学习) as other_wordings, each a full alternative query. Capitals and Latin accents are ignored, so leave out spellings that differ only in those. Returns the total matching_books, up to six passages from the best books, then other_books without passages. To list every book, pass next_cursor as cursor with the same arguments until it is absent. To see more of one book, pass its source_id. missing_word marks a partial match, which matching_books leaves out. matching_pages 0 means only the title or a heading matched. continues_on_next_page means the quoted phrase runs over a page break. unavailable_hits means some matching files could not be opened. Optional filters: folder substring, author (unverified) and "
+      + referenceDescription(packs) + ". pdf_page is the physical PDF page; unverified_page_label may differ from the printed page. Files without fixed pages give section and chapter: cite those, never a page number. recognized_from_scan text may misread letters, so tell the researcher to check the page. Judge relevance from the excerpts, then use read_passage only for pages you will quote or cannot judge from the excerpt.",
     [
       "query": stringSchema(maxLength: 160),
       "other_wordings": ["type": "array", "items": stringSchema(maxLength: 160), "maxItems": maxWordings - 1],
@@ -46,7 +46,7 @@ private func tools(packs: [SubjectPack]) -> [JSONObject] { [
     required: ["query"]),
   toolDefinition(
     "read_passage",
-    "Read one PDF page, or one section of another format, by source_id; page is the pdf_page or section number. For long text pass the returned next_offset. Set context to 1 to also get the end of the previous page or section and the start of the next, each labelled with its number.",
+    "Read one PDF page, or one section of another format, by source_id, before quoting it; page is the pdf_page or section number. For long text pass the returned next_offset. Set context to 1 to also get the end of the previous page or section and the start of the next, each labelled with its number.",
     [
       "source_id": sourceIDSchema, "page": ["type": "integer", "minimum": 1],
       "offset": ["type": "integer", "minimum": 0],
@@ -55,7 +55,7 @@ private func tools(packs: [SubjectPack]) -> [JSONObject] { [
     required: ["source_id", "page"]),
   toolDefinition(
     "verify_quote",
-    "Check up to ten quotations in one call, each against one source; results keep their order. match is exact, normalized (typography, hyphenation, case, diacritics differ), recognized (found only in text read or corrected from page images, which may misread letters: the researcher must check the page), none, or unavailable (the file changed or is offline). multiple means the text occurs more than once, so confirm which occurrence is meant. not_checked lists quotes, counted from 1, to send again. Quote the verbatim pdf_text, or verbatim_text for files without pages, not the request. A match never shows that a passage supports an interpretation.",
+    "Check up to ten quotations in one call, each against one source; results keep their order. match is exact, normalized (typography, hyphenation, case, diacritics differ), recognized (found only in text read or corrected from page images, which may misread letters: the researcher must check the page), none, or unavailable (the file changed or is offline). multiple means the text occurs more than once, so confirm which occurrence is meant. continues_on_next_page means the quotation runs over a page break: cite both pages. not_checked lists quotes, counted from 1, to send again. Quote the verbatim pdf_text, or verbatim_text for files without pages, not the request. A match never shows that a passage supports an interpretation.",
     [
       "quotes": [
         "type": "array", "minItems": 1, "maxItems": maxQuotesPerCheck,
@@ -110,8 +110,7 @@ func callTool(_ name: String, _ arguments: JSONObject) throws -> JSONObject {
     guard let offset = arguments["cursor"] == nil ? 0 : Int(try text("cursor", maxLength: 5)), offset >= 0 else {
       throw LibraryError(.invalidToolRequest, "Invalid cursor.")
     }
-    guard let otherWordings = (arguments["other_wordings"] ?? [String]()) as? [String],
-      otherWordings.count < maxWordings
+    guard let otherWordings = (arguments["other_wordings"] ?? [String]()) as? [String]
     else { throw LibraryError(.invalidToolRequest, "Invalid other_wordings.") }
     let queries = try [text("query", maxLength: 160)]
       + otherWordings.map { try text("other_wordings", in: ["other_wordings": $0], maxLength: 160) }

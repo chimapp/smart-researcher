@@ -30,6 +30,18 @@ struct SearchRequest {
 
 private let phrasePattern = try! NSRegularExpression(pattern: #"["“”„]([^"“”„]+)["“”„]"#)
 
+private let apostrophes: Set<Character> = ["'", "\u{2019}", "\u{02BC}"]
+
+/// Leaves out the single letters an apostrophe cuts off, such as in "Weber's" and "l'éducation":
+/// a page about Weber need not say "Weber's".
+private func keywords(in text: String) -> [String] {
+  text.split { !$0.isLetter && !$0.isNumber && !apostrophes.contains($0) }.flatMap { word -> [String] in
+    let parts = word.split(whereSeparator: apostrophes.contains).map(String.init)
+    let longParts = parts.filter { $0.count > 1 }
+    return parts.count > 1 && !longParts.isEmpty ? longParts : parts
+  }
+}
+
 /// Quoted text becomes exact phrases; the rest becomes keywords.
 private func phrasesAndKeywords(_ text: String) -> (phrases: [[String]], keywords: [String]) {
   var remainder = text
@@ -41,7 +53,7 @@ private func phrasesAndKeywords(_ text: String) -> (phrases: [[String]], keyword
     if !words.isEmpty { phrases.insert(words, at: 0) }
     remainder.replaceSubrange(whole, with: " ")
   }
-  return (phrases, remainder.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+  return (phrases, keywords(in: remainder))
 }
 
 struct SQLParameters {
@@ -72,9 +84,22 @@ private func requestedReferences(_ filter: String, packs: [SubjectPack]) throws 
   throw LibraryError(.unknownReference, "Unrecognized reference. Searchable forms are \(forms).")
 }
 
+/// Drops wordings that differ only in case, spacing or Latin accents, which a search ignores anyway.
+private func distinctWordings(_ queries: [String]) -> [String] {
+  var seen = Set<String>()
+  return queries.filter { query in
+    let spaced = query.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    return seen.insert(needsFolding(spaced) ? spaced : foldedForSearch(spaced)).inserted
+  }
+}
+
 extension Store {
   func searchRequest(_ queries: [String], filters: SearchFilters = SearchFilters()) throws -> SearchRequest {
-    guard (1...maxWordings).contains(queries.count) else { throw LibraryError(.invalidSearch) }
+    let queries = distinctWordings(queries)
+    guard !queries.isEmpty else { throw LibraryError(.invalidSearch) }
+    guard queries.count <= maxWordings else {
+      throw LibraryError(.invalidToolRequest, "Use at most \(maxWordings - 1) other_wordings.")
+    }
     let packs = try enabledSubjectPacks()
     let filterReferences =
       filters.reference.isEmpty ? [] : try requestedReferences(filters.reference, packs: packs)
@@ -88,6 +113,7 @@ extension Store {
     }
     var normalized = filters
     normalized.author = foldedForMatching(filters.author.trimmingCharacters(in: .whitespaces))
+    normalized.folder = foldedForMatching(filters.folder)
     if !filters.sourceID.isEmpty { normalized.sourceID = try validatedSourceID(filters.sourceID) }
     return SearchRequest(wordings: wordings, filters: normalized)
   }

@@ -75,7 +75,11 @@ def wordings_and_partial_matches(lab):
     merged = lab.search("famine", other_wordings=["food shortage"])
     assert merged["matching_books"] == 3 and len(merged["matches"]) == 3, merged
     assert all(match["matching_pages"] == 1 for match in merged["matches"]), "a page found twice counts once"
-    lab.invoke("search_library", True, query="famine", other_wordings=["a"] * 5)
+    same_word = ["Famine", "FAMINE", "fámine", " famine ", "Fámine"]
+    assert lab.search("famine", other_wordings=same_word + ["food shortage"])["matching_books"] == 3, \
+        "spellings that search alike take no room"
+    refusal = lab.invoke("search_library", True, query="famine", other_wordings=["a", "b", "c", "d", "e"])
+    assert "at most 4 other_wordings" in refusal, refusal
     lab.invoke("search_library", True, query="famine", other_wordings=[""])
     lab.invoke("search_library", True, query="famine", other_wordings="food")
 

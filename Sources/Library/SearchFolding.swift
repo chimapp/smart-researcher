@@ -1,7 +1,7 @@
 import Foundation
 
 /// Han and kana, written without spaces between words.
-private func isUnspacedScript(_ scalar: Unicode.Scalar) -> Bool {
+func isUnspacedScript(_ scalar: Unicode.Scalar) -> Bool {
   switch scalar.value {
   case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F: true
   default: false
@@ -48,13 +48,72 @@ func foldedIfNeeded(_ text: String) -> String {
   needsFolding(text) ? foldedForSearch(text) : ""
 }
 
+private let softHyphen: Character = "\u{00AD}"
+private let lineEndHyphens: Set<Character> = ["-", "\u{2010}", softHyphen]
+
+/// Writes joined letters such as "ﬃ" one by one and drops soft hyphens; the tokenizer does neither.
+func withPlainLetters(_ text: String) -> String {
+  func isJoinedLetter(_ scalar: Unicode.Scalar) -> Bool { (0xFB00...0xFB06).contains(scalar.value) }
+  guard text.unicodeScalars.contains(where: { $0.value == 0xAD || isJoinedLetter($0) }) else { return text }
+  var plain = String.UnicodeScalarView()
+  for scalar in text.unicodeScalars where scalar.value != 0xAD {
+    if isJoinedLetter(scalar) {
+      plain.append(contentsOf: String(scalar).decomposedStringWithCompatibilityMapping.unicodeScalars)
+    } else {
+      plain.append(scalar)
+    }
+  }
+  return String(plain)
+}
+
+/// Neighbouring words kept with a rejoined word, so a short quoted phrase around it matches too.
+private let neighboursOfRejoinedWord = 4
+/// A private-use character is a word to the tokenizer, so no phrase matches across it.
+private let phraseBreak = " \u{E000} "
+
+/// Words that a line end or a joined letter hides from the index, written whole with their neighbours.
+/// The page's own text stays as it is, because "well-" and "being" may also be a hyphenated word.
+func rejoinedWords(in text: String) -> String {
+  var words = [String]()
+  var rejoined = [Int]()
+  for line in text.split(whereSeparator: \.isNewline) {
+    for (position, word) in line.split(whereSeparator: \.isWhitespace).enumerated() {
+      if position == 0, let lineEnd = words.last, let hyphen = lineEnd.last, lineEndHyphens.contains(hyphen),
+        lineEnd.dropLast().last?.isLetter == true, word.first?.isLowercase == true
+      {
+        words[words.count - 1] = String(lineEnd.dropLast()) + word
+        if rejoined.last != words.count - 1 { rejoined.append(words.count - 1) }
+      } else {
+        words.append(String(word))
+      }
+    }
+  }
+  let hasOnlyPlainLetters = withPlainLetters(text) == text
+  if !hasOnlyPlainLetters {
+    let plainWords = words.map(withPlainLetters)
+    rejoined = words.indices.filter { rejoined.contains($0) || plainWords[$0] != words[$0] }
+    words = plainWords
+  }
+  var passages = [Range<Int>]()
+  for index in rejoined {
+    let start = max(0, index - neighboursOfRejoinedWord)
+    let end = min(words.count, index + neighboursOfRejoinedWord + 1)
+    if let last = passages.last, start <= last.upperBound {
+      passages[passages.count - 1] = last.lowerBound..<end
+    } else {
+      passages.append(start..<end)
+    }
+  }
+  return passages.map { words[$0].joined(separator: " ") }.joined(separator: phraseBreak)
+}
+
 enum SearchedPart {
   case textAndTitle, text, title
 
   fileprivate var columns: (asWritten: String, folded: String) {
     switch self {
-    case .textAndTitle: ("body title_keywords", "folded_body folded_title")
-    case .text: ("body", "folded_body")
+    case .textAndTitle: ("body rejoined title_keywords", "folded_body folded_title")
+    case .text: ("body rejoined", "folded_body")
     case .title: ("title_keywords", "folded_title")
     }
   }

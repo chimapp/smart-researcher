@@ -56,6 +56,7 @@ struct RankedPage {
   let wordingIndex: Int
   let missingWord: String
   var isInText: Bool
+  var continuesOnNextPage = false
 
   fileprivate init(_ row: ArraySlice<String>) {
     let columns = Array(row)
@@ -67,6 +68,24 @@ struct RankedPage {
     missingWord = columns[5]
     isInText = (Int(columns[6]) ?? 0) > 0
   }
+
+  /// A page whose last words begin a quoted phrase that ends on the next page.
+  init(startingPhraseOn page: Int, sourceID: String, textID: String, wordingIndex: Int) {
+    self.sourceID = sourceID
+    self.textID = textID
+    self.page = page
+    self.wordingIndex = wordingIndex
+    order = MatchKind.exactWords
+    missingWord = ""
+    isInText = true
+    continuesOnNextPage = true
+  }
+}
+
+/// A book's repeated lines, and the searched terms that appear in them.
+private struct RunningHeads {
+  let lines: Set<String>
+  let terms: Set<String>
 }
 
 struct RankedBook {
@@ -97,6 +116,17 @@ struct SearchResult {
   var skippedUnavailable = false
 }
 
+/// Conditions on `documents` that keep only what the filters allow.
+func documentConditions(_ filters: SearchFilters, _ parameters: inout SQLParameters) -> [String] {
+  var conditions = [String]()
+  if !filters.folder.isEmpty {
+    conditions.append("instr(folded_for_matching('/'||path),\(parameters.placeholder(filters.folder)))>0")
+  }
+  if !filters.author.isEmpty { conditions.append("instr(attribution,\(parameters.placeholder(filters.author)))>0") }
+  if !filters.sourceID.isEmpty { conditions.append("source_id=\(parameters.placeholder(filters.sourceID))") }
+  return conditions
+}
+
 /// Ranks matching pages once into a temporary table, from which books are grouped and pages listed.
 private struct PageRanking {
   private let table: String
@@ -118,16 +148,7 @@ private struct PageRanking {
   var isEmpty: Bool { matches.isEmpty }
 
   private mutating func addAllowedDocuments(_ request: SearchRequest) {
-    var conditions = ["1"]
-    if !request.filters.folder.isEmpty {
-      conditions.append("instr(lower('/'||path),lower(\(parameters.placeholder(request.filters.folder))))>0")
-    }
-    if !request.filters.author.isEmpty {
-      conditions.append("instr(attribution,\(parameters.placeholder(request.filters.author)))>0")
-    }
-    if !request.filters.sourceID.isEmpty {
-      conditions.append("source_id=\(parameters.placeholder(request.filters.sourceID))")
-    }
+    let conditions = ["1"] + documentConditions(request.filters, &parameters)
     let titleMatches = Set(request.wordings.flatMap(\.terms).map { $0.lowercased() }).sorted().map {
       "instr(lower(title_keywords),\(parameters.placeholder($0)))>0"
     }
@@ -170,7 +191,7 @@ private struct PageRanking {
     from index: String, named name: String, expression: String, onlyInTitle: String, conditions: String, kind: Double,
     wordingIndex: Int, missingWord: String = ""
   ) {
-    let weights = index == "text_search" ? "1.0,0.12,1.0,0.12" : "1.0,0.12"
+    let weights = index == "text_search" ? "1.0,0.12,1.0,0.12,1.0" : "1.0,0.12"
     tables.append(
       """
       \(name) AS MATERIALIZED (
@@ -299,6 +320,13 @@ extension Store {
     try ranking.rankPages(in: self)
     var books = try booksWithRunningHeadsLast(try ranking.books(in: self), request, ranking)
     if books.count < enoughFullMatches {
+      var found = Set(books.map(\.bestPage.sourceID))
+      let pages = try pagesStartingPhrase(request)
+      for page in pages where found.insert(page.sourceID).inserted {
+        books.append(RankedBook(bestPage: page, matchingPages: pages.count { $0.sourceID == page.sourceID }))
+      }
+    }
+    if books.count < enoughFullMatches {
       let partialRanking = PageRanking(request, partial: true)
       if !partialRanking.isEmpty {
         try partialRanking.rankPages(in: self)
@@ -321,6 +349,8 @@ extension Store {
       let mentions = ranked.filter(\.isInText)
       return mentions.isEmpty ? Array(ranked.prefix(1)) : mentions
     }
+    let startingPhrase = try pagesStartingPhrase(request)
+    guard startingPhrase.isEmpty else { return startingPhrase }
     let partialRanking = PageRanking(request, partial: true)
     guard !partialRanking.isEmpty else { return [] }
     try partialRanking.rankPages(in: self)
@@ -385,32 +415,49 @@ extension Store {
   }
 
   private func runningHeads(ofBooks sourceIDs: [String], containingTermsOf request: SearchRequest) throws
-    -> [String: Set<String>]
+    -> [String: RunningHeads]
   {
     let list = String(decoding: try JSONEncoder().encode(sourceIDs), as: UTF8.self)
     let terms = Set(request.wordings.flatMap(\.terms))
-    var headsByBook = [String: Set<String>]()
+    var headsByBook = [String: RunningHeads]()
     for row in try run(
       """
       SELECT source_id, running_heads FROM documents
       WHERE running_heads!='' AND source_id IN (SELECT value FROM json_each(?))
-      """, [list]) where terms.contains(where: { rangeOfWordForm($0, in: row[1]) != nil }) {
-      headsByBook[row[0]] = Set(row[1].split(separator: "\n").map(String.init))
+      """, [list])
+    {
+      let termsInHeads = terms.filter { rangeOfWordForm($0, in: row[1]) != nil }
+      if !termsInHeads.isEmpty { headsByBook[row[0]] = RunningHeads(lines: storedHeadingKeys(row[1]), terms: termsInHeads) }
     }
     return headsByBook
   }
 
-  private func pageText(_ textID: String) throws -> String {
+  func runningHeadLines(ofBook sourceID: String) throws -> Set<String> {
+    storedHeadingKeys(try run("SELECT running_heads FROM documents WHERE source_id=?", [sourceID]).first?.first ?? "")
+  }
+
+  func pageText(_ textID: String) throws -> String {
     try run("SELECT body FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID]).first?.first ?? ""
   }
 
-  private func matchesOnlyInRunningHeads(_ page: RankedPage, _ request: SearchRequest, _ heads: Set<String>) throws -> Bool {
-    let body = try pageText(page.textID)
-    let text = textWithoutRunningHeads(body, heads: heads)
-    let headText = runningHeadText(body, heads: heads)
-    return request.wordings[page.wordingIndex].terms.contains {
-      rangeOfWordForm($0, in: text) == nil && rangeOfWordForm($0, in: headText) != nil
+  private func matchesOnlyInRunningHeads(_ page: RankedPage, _ request: SearchRequest, _ heads: RunningHeads) throws -> Bool {
+    let terms = request.wordings[page.wordingIndex].terms.filter(heads.terms.contains)
+    guard !terms.isEmpty else { return false }
+    let text = try pageText(page.textID)
+    return terms.contains { appearsOnlyInRunningHeads($0, text, heads.lines) }
+  }
+
+  /// Checks only the lines with the term, because comparing every line of every page is slow.
+  private func appearsOnlyInRunningHeads(_ term: String, _ text: String, _ heads: Set<String>) -> Bool {
+    var remaining = text
+    var isInHeads = false
+    while let found = rangeOfWordForm(term, in: remaining) {
+      let line = remaining.lineRange(for: found.lowerBound..<found.lowerBound)
+      guard heads.contains(headingKey(String(remaining[line]))) else { return false }
+      isInHeads = true
+      remaining = String(remaining[line.upperBound...])
     }
+    return isInHeads
   }
 
   /// Returns nil when the file, and every other copy of the page, is unavailable.
@@ -426,7 +473,7 @@ extension Store {
           (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label),
           p.recognized
       FROM document_pages p JOIN documents d ON d.source_id=p.source_id
-      WHERE p.text_id=CAST(?1 AS INTEGER) AND instr(lower('/'||d.path),lower(?2))>0
+      WHERE p.text_id=CAST(?1 AS INTEGER) AND instr(folded_for_matching('/'||d.path),?2)>0
           AND instr(d.attribution,?3)>0 AND (?4='' OR d.source_id=?4)
       ORDER BY d.path, p.page LIMIT 200
       """, [page.textID, request.filters.folder, request.filters.author, request.filters.sourceID]
@@ -449,6 +496,7 @@ extension Store {
     hit.pageLabelRepeats = cited.pageLabelRepeats
     hit.isRecognized = cited.isRecognized
     hit.missingWord = page.missingWord
+    hit.continuesOnNextPage = page.continuesOnNextPage
     hit.otherLocationCount = otherLocations.count
     hit.otherFilenames = Array(
       Set(otherLocations.map { String($0.path.split(separator: "/").last ?? "") })
@@ -482,13 +530,12 @@ extension Store {
 
   private func passage(for page: RankedPage, _ request: SearchRequest) throws -> String {
     let wording = request.wordings[page.wordingIndex]
+    guard !page.continuesOnNextPage else { return try passageAcrossPageBreak(page, wording) }
     let body = try pageText(page.textID)
     guard !wording.terms.isEmpty else {
       return excerpt(of: body, around: try citedReferences(onText: page.textID, request).first ?? "")
     }
-    let heads = Set(
-      try run("SELECT running_heads FROM documents WHERE source_id=?", [page.sourceID])
-        .first?.first?.split(separator: "\n").map(String.init) ?? [])
+    let heads = try runningHeadLines(ofBook: page.sourceID)
     guard heads.isEmpty else {
       let text = textWithoutRunningHeads(body, heads: heads)
       // A page made only of repeated lines still shows its text.

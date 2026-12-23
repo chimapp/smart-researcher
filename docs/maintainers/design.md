@@ -28,7 +28,7 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 
 | Read-only tool | Returns | Bounds |
 |---|---|---|
-| `search_library` | The number of matching books, passages from the best ones with short source IDs, titles and pages or sections, then further books by name; several wordings in one call; one-book, folder, author and reference filters | 4,500 bytes: 6 passages of up to 400 bytes, then up to 10 books. The cursor continues to the last book |
+| `search_library` | The number of matching books, passages from the best ones with short source IDs, titles and pages or sections, then further books by name; up to five wordings in one call, not counting those that differ only in case or Latin accents; one-book, folder, author and reference filters | 4,500 bytes: 6 passages of up to 400 bytes, then up to 10 books. The cursor continues to the last book |
 | `read_passage` | Text with page or section boundaries, revision and extraction warnings | 6,000 characters with a continuation marker; adjoining pages on request |
 | `verify_quote` | Exact, normalized, recognized, multiple, unavailable or no match, with surrounding text | 10 quotes and 6,000 bytes; quotes that do not fit are named as not checked. Never certifies interpretation. |
 
@@ -39,13 +39,15 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 
 **Subject packs.** A pack describes one field's references as data: works, abbreviations and one parser from a fixed set. DOI and ISBN are always on. Bible verses are off by default, so general libraries read book names as words.
 
-**Scanned pages.** PDF pages without usable text (empty, under 20 characters, or mostly private-use or replacement characters) are read from their image with Apple's on-device recognition after the text pass, at about 0.4 seconds a page on an M1. Each is read as Chinese with English, and again as English when no Han characters appear. Results are stored per page and file fingerprint, so no page is read twice. Such text is marked `recognized_from_scan`, and a quote found only there is `recognized`, never `exact`. Greek and Hebrew scans are not recognized.
+**Scanned pages.** PDF pages without usable text (empty, under 20 characters, or mostly private-use or replacement characters) are read from their image with Apple's on-device recognition after the text pass, at about 0.4 seconds a page on an M1. Each is read as Chinese with English, and again as English when no Han characters appear. Results are stored per page and file fingerprint, so no page is read twice. When macOS fails to recognize text, as it can while preparing its model after an update, pages keep waiting for the next check. A page that fails while others work, or after five checks in which none worked, counts as having no text. Such text is marked `recognized_from_scan`, and a quote found only there is `recognized`, never `exact`. Greek and Hebrew scans are not recognized.
 
 **Misread letter pairs.** Some fonts map a pair such as "ti" to an unrelated character, so "Continuity" is stored as "ConXnuity". A page with a capital or digit between lowercase letters is also read from its image. A word is replaced only when exactly one recognized word fits it; names such as GitHub stay.
 
 **Books first.** Every matching page is scored once, grouped by book and ordered by each book's best page, so one book cannot hide others and the order stays the same from page to page while no files are being read. A book's page count leaves out matches only in its title or a running head. Text shared by several files counts for one of them.
 
 **Several wordings and partial matches.** Search matches words, not meaning, so ChatGPT sends synonyms and translations in the same call. Scores are scaled by each wording's best and merged. When fewer than six books have every word, searches of three to eight words also show pages missing one, last and with that word named. Quoted phrases always have to match.
+
+**Text as printed.** Lines end inside words, so a word split by a line-end hyphen is also indexed whole with its neighbours, as are words with soft hyphens or joined letters such as "ﬃ". A possessive or elided letter ("Weber's", "l'éducation") is not required. The folder filter ignores case and accents. A quotation, or a quoted phrase of four or more words, may run over a page break: running heads and page numbers between the pages are skipped, and the result says it continues on the next page. A footnote at the foot of the page still hides it.
 
 **Ranking.** A separate Porter-stem index finds other English word forms after exact ones, because stemming joins unrelated words such as general and generate. Quoted phrases stay exact. A line repeated at the edge of at least a quarter of a PDF's pages (five at least), or anywhere on half of them, is a running head: matches only there rank last, and excerpts omit it. Reading and quote checking keep the page text verbatim.
 

@@ -120,21 +120,22 @@ func littleEndianBytes(_ value: Int) -> Data {
   withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) }
 }
 
-func recognizeText(in image: CGImage, languages: [String]) -> String {
+/// Throws when macOS cannot recognize text at the moment; a page without text gives an empty string.
+func recognizeText(in image: CGImage, languages: [String]) throws -> String {
   let request = VNRecognizeTextRequest()
   request.recognitionLevel = .accurate
   request.usesLanguageCorrection = true
   request.recognitionLanguages = languages
-  try? VNImageRequestHandler(cgImage: image).perform([request])
+  try VNImageRequestHandler(cgImage: image).perform([request])
   return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
 }
 
 /// The Chinese model also reads English and mixed pages, but pure English reads better with its own model.
-func recognizeText(on image: CGImage) -> String {
-  let mixed = recognizeText(in: image, languages: ["zh-Hant", "zh-Hans", "en-US"])
+func recognizeText(on image: CGImage) throws -> String {
+  let mixed = try recognizeText(in: image, languages: ["zh-Hant", "zh-Hans", "en-US"])
   let hanCount = mixed.unicodeScalars.filter(isHan).count
   guard usefulCharacterCount(mixed) > 0, hanCount * 20 < usefulCharacterCount(mixed) else { return mixed }
-  return recognizeText(in: image, languages: ["en-US"])
+  return (try? recognizeText(in: image, languages: ["en-US"])) ?? mixed
 }
 
 /// Writes the document's SHA-256, then each page as page, width and height (UInt32 little-endian) and its pixels.
@@ -181,7 +182,7 @@ func recognizeRenderedPages() -> Recognition {
       (1...maxPageCount).contains(values[0]), values[1] <= maxPageImageSide, values[2] <= maxPageImageSide
     else { return Recognition(warning: "Invalid pages") }
     let (pageNumber, width, height) = (values[0], values[1], values[2])
-    var text = ""
+    var text: String? = ""
     if width > 0 && height > 0 {
       guard let pixels = readExactly(width * height) else { return Recognition(warning: "Reader stopped") }
       text = autoreleasepool {
@@ -191,10 +192,12 @@ func recognizeRenderedPages() -> Recognition {
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return "" }
-        return recognizeText(on: image)
+        return try? recognizeText(on: image)
       }
     }
-    recognition.pages.append(RecognizedPage(page: pageNumber, text: String(text.prefix(maxRecognizedPageCharacters))))
+    if let text {
+      recognition.pages.append(RecognizedPage(page: pageNumber, text: String(text.prefix(maxRecognizedPageCharacters))))
+    }
   }
   return recognition
 }

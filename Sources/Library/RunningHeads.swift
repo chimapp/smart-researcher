@@ -11,8 +11,21 @@ private let minimumPagesForAnywhereRule = 4
 
 /// Numbers are ignored, so "Chapter 3 · 41" and "Chapter 3 · 42" are one heading.
 func headingKey(_ line: String) -> String {
-  line.lowercased().replacingOccurrences(of: "[0-9]+", with: "#", options: .regularExpression)
-    .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  var key = String.UnicodeScalarView()
+  var isAfterSpace = false
+  var isAfterDigit = false
+  for scalar in line.lowercased().unicodeScalars {
+    if scalar.properties.isWhitespace {
+      isAfterSpace = !key.isEmpty
+      continue
+    }
+    if isAfterSpace { key.append(" ") }
+    let isDigit = ("0"..."9").contains(scalar)
+    if !isDigit { key.append(scalar) } else if isAfterSpace || !isAfterDigit { key.append("#") }
+    isAfterDigit = isDigit
+    isAfterSpace = false
+  }
+  return String(key)
 }
 
 /// Heading keys of lines at the top or bottom of many pages, or anywhere on at least half of them.
@@ -33,12 +46,24 @@ func runningHeads(inPages pages: [String]) -> Set<String> {
   return Set(onEdges).union(onHalfThePages)
 }
 
+/// Reads the heading keys stored with a document.
+func storedHeadingKeys(_ stored: String) -> Set<String> { Set(stored.split(separator: "\n").map(String.init)) }
+
 func textWithoutRunningHeads(_ text: String, heads: Set<String>) -> String {
   text.split(whereSeparator: \.isNewline).filter { !heads.contains(headingKey(String($0))) }
     .joined(separator: "\n")
 }
 
-func runningHeadText(_ text: String, heads: Set<String>) -> String {
-  text.split(whereSeparator: \.isNewline).filter { heads.contains(headingKey(String($0))) }
-    .joined(separator: "\n")
+/// The end of a page and the start of the next as one text, without the running heads and page numbers between them.
+/// Nil when either page holds nothing else.
+func textAcrossPageBreak(_ page: String, _ nextPage: String, heads: Set<String>, reach: Int) -> String? {
+  func isBetweenPages(_ line: Substring) -> Bool {
+    !line.contains(where: \.isLetter) || heads.contains(headingKey(String(line)))
+  }
+  let lines = page.split(whereSeparator: \.isNewline), nextLines = nextPage.split(whereSeparator: \.isNewline)
+  guard let lastLine = lines.lastIndex(where: { !isBetweenPages($0) }),
+    let firstLine = nextLines.firstIndex(where: { !isBetweenPages($0) })
+  else { return nil }
+  return lines[...lastLine].joined(separator: "\n").suffix(reach) + "\n"
+    + nextLines[firstLine...].joined(separator: "\n").prefix(reach)
 }

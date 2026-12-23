@@ -569,10 +569,10 @@ extension Store {
     let created = String(lastInsertedRowID)
     try run(
       """
-      INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title)
-      VALUES(CAST(? AS INTEGER),?,?,?,?)
-      """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords)])
-    try addStems(ofText: created, body: text, titleKeywords: keywords)
+      INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title,rejoined)
+      VALUES(CAST(? AS INTEGER),?,?,?,?,?)
+      """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords), rejoinedWords(in: text)])
+    try addStems(ofText: created)
     try addSubjectCitations(in: text, textID: created, packs: packs)
     return (created, false)
   }
@@ -597,59 +597,52 @@ extension Store {
   }
 
   /// Reads waiting pages from their images in small batches, so quitting loses at most one batch.
+  /// macOS can fail to recognize text for a while, so pages that fail are not taken for pages without text.
   private func recognizeWaitingPages(
     in folder: URL, reader: URL, progress: inout ScanProgress, isCancelled: @escaping @Sendable () -> Bool,
     report: (ScanProgress) -> Void
   ) throws {
+    typealias PagesOfFile = (sha256: String, copies: [Row], pages: [Int])
     progress.isRecognizing = true
     report(progress)
-    let works = try run(
-      """
-      SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
-      JOIN documents d ON d.source_id=r.source_id GROUP BY d.sha256 ORDER BY min(d.path)
-      """)
-    for work in works {
-      let sha256 = work[0]
-      let pages = Set(work[1].split(separator: ",").compactMap { Int($0) }).sorted()
-      let copies = try run("SELECT path, file_identity, source_id FROM documents WHERE sha256=? ORDER BY path", [sha256])
-      for batch in stride(from: 0, to: pages.count, by: maxPagesPerRecognition).map({
-        Array(pages[$0..<min($0 + maxPagesPerRecognition, pages.count)])
-      }) {
-        if isCancelled() { throw CancellationError() }
-        if DiskReserve.isLow {
-          try setValue("low disk space", for: "status")
-          throw LibraryError(.diskAlmostFull)
-        }
-        let readable = copies.lazy.compactMap { copy -> (path: String, opened: OpenedDocument)? in
-          guard let file = try? verifiedFile(in: folder, relativePath: copy[0], expectedIdentity: copy[1]),
-            let opened = openDocument(file), opened.sha256 == sha256
-          else { return nil }
-          return (copy[0], opened)
-        }.first
-        // An unreadable file keeps its pages waiting for the next check.
-        guard let readable else { break }
-        progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
-        report(progress)
-        let recognition = recognizePages(
-          batch, of: readable.opened, reader: reader,
-          isCancelled: isCancelled)
-        if isCancelled() { throw CancellationError() }
-        let textByPage = recognition.sha256 == sha256
-          ? Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first }) : [:]
-        try transaction {
-          let packs = try enabledSubjectPacks()
-          for page in batch {
-            for copy in copies {
-              try storeRecognizedText(textByPage[page] ?? "", page: page, sourceID: copy[2], packs: packs)
-            }
-          }
-          try setValue(String(progress.pagesRecognized + batch.count), for: pagesReadEarlierKey)
-        }
-        progress.pagesRecognized += batch.count
-        report(progress)
+
+    /// Holds only the pages that worked; nil when no copy of the file can be opened.
+    func recognizedText(of pages: [Int], in file: PagesOfFile) throws -> [Int: String]? {
+      if isCancelled() { throw CancellationError() }
+      if DiskReserve.isLow {
+        try setValue("low disk space", for: "status")
+        throw LibraryError(.diskAlmostFull)
       }
+      let readable = file.copies.lazy.compactMap { copy -> (path: String, opened: OpenedDocument)? in
+        guard let url = try? verifiedFile(in: folder, relativePath: copy[0], expectedIdentity: copy[1]),
+          let opened = openDocument(url), opened.sha256 == file.sha256
+        else { return nil }
+        return (copy[0], opened)
+      }.first
+      guard let readable else { return nil }
+      progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
+      report(progress)
+      let recognition = recognizePages(pages, of: readable.opened, reader: reader, isCancelled: isCancelled)
+      if isCancelled() { throw CancellationError() }
+      guard recognition.sha256 == file.sha256 else { return [:] }
+      return Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first })
+        .filter { pages.contains($0.key) }
+    }
+    func store(_ textByPage: [Int: String], of file: PagesOfFile) throws {
+      guard !textByPage.isEmpty else { return }
       try transaction {
-        for copy in copies { try updateRunningHeads(of: copy[2]) }
+        let packs = try enabledSubjectPacks()
+        for (page, text) in textByPage.sorted(by: { $0.key < $1.key }) {
+          for copy in file.copies { try storeRecognizedText(text, page: page, sourceID: copy[2], packs: packs) }
+        }
+        try setValue(String(progress.pagesRecognized + textByPage.count), for: pagesReadEarlierKey)
+      }
+      progress.pagesRecognized += textByPage.count
+      report(progress)
+    }
+    func updateFile(_ file: PagesOfFile) throws {
+      try transaction {
+        for copy in file.copies { try updateRunningHeads(of: copy[2]) }
       }
       try run(
         """
@@ -658,8 +651,51 @@ extension Store {
             WHEN NOT EXISTS(SELECT 1 FROM document_pages p WHERE p.source_id=documents.source_id) THEN ?2
             ELSE '' END
         WHERE sha256=?3 AND warning IN (?1, ?2, '')
-        """, [awaitingRecognitionWarning, noTextWarning, sha256])
+        """, [awaitingRecognitionWarning, noTextWarning, file.sha256])
     }
+
+    let files = try run(
+      """
+      SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
+      JOIN documents d ON d.source_id=r.source_id GROUP BY d.sha256 ORDER BY min(d.path)
+      """
+    ).map { row -> PagesOfFile in
+      (
+        sha256: row[0],
+        copies: try run("SELECT path, file_identity, source_id FROM documents WHERE sha256=? ORDER BY path", [row[0]]),
+        pages: Set(row[1].split(separator: ",").compactMap { Int($0) }).sorted()
+      )
+    }
+    var failed = [PagesOfFile]()
+    var recognitionWorks = false
+    everyFile: for file in files {
+      for start in stride(from: 0, to: file.pages.count, by: maxPagesPerRecognition) {
+        let batch = Array(file.pages[start..<min(start + maxPagesPerRecognition, file.pages.count)])
+        // An unreadable file keeps its pages waiting for the next check.
+        guard let textByPage = try recognizedText(of: batch, in: file) else { break }
+        try store(textByPage, of: file)
+        if !textByPage.isEmpty { recognitionWorks = true }
+        let missing = batch.filter { textByPage[$0] == nil }
+        if !missing.isEmpty { failed.append((file.sha256, file.copies, missing)) }
+        // Two failures and no success point to macOS rather than to a page.
+        if !recognitionWorks && failed.count == 2 { break everyFile }
+      }
+      try updateFile(file)
+    }
+    var failedRounds = 0
+    if !recognitionWorks && !failed.isEmpty { failedRounds = (Int(try value(for: failedRecognitionRoundsKey)) ?? 0) + 1 }
+    if recognitionWorks || failedRounds == maxFailedRecognitionRounds {
+      failedRounds = 0
+      // One page at a time, so a page that can never be read costs no other page.
+      for file in failed {
+        for page in file.pages {
+          guard let textByPage = try recognizedText(of: [page], in: file) else { break }
+          try store([page: textByPage[page] ?? ""], of: file)
+        }
+        try updateFile(file)
+      }
+    }
+    try setValue(String(failedRounds), for: failedRecognitionRoundsKey)
     try setValue("0", for: pagesReadEarlierKey)
     progress.isRecognizing = false
     progress.currentFile = ""

@@ -29,6 +29,7 @@ extension Hit {
       summary[matchingPagesIsMinimum ? "matching_pages_at_least" : "matching_pages"] = matchingPages
     }
     if !missingWord.isEmpty { summary["missing_word"] = missingWord }
+    if continuesOnNextPage { summary["continues_on_next_page"] = true }
     return summary
   }
 
