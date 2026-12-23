@@ -338,18 +338,21 @@ private struct PageRanking {
       """, parameters.values)
   }
 
-  /// Call after `rankPages`. SQLite fills the plain columns from the row with the only min() in the query,
-  /// so a book is shown by its best page with the words in the text, if there is one.
+  /// Call after `rankPages`. A book is shown by its best page with the words in the text, if there is one.
   func books(in store: Store) throws -> [RankedBook] {
     let books = try store.run(
       """
       WITH placed AS (
-        SELECT *, row_number() OVER (PARTITION BY source_id ORDER BY in_text DESC, match_order, page) AS place,
-          min(match_order) OVER (PARTITION BY source_id) AS best_order
-        FROM temp.\(table))
-      SELECT source_id, text_id, page, best_order, wording, missing_word, in_text, sum(in_text),
-        group_concat(match_order) FILTER (WHERE place<=\(strongPagesPerBook) AND in_text), min(place)
-      FROM placed GROUP BY source_id ORDER BY best_order, preference
+        SELECT rowid AS ranked_row, source_id, in_text, match_order,
+          row_number() OVER (PARTITION BY source_id ORDER BY in_text DESC, match_order, page) AS place
+        FROM temp.\(table)),
+      books AS (
+        SELECT min(match_order) AS best_order, sum(in_text) AS matching_pages,
+          group_concat(match_order) FILTER (WHERE place<=\(strongPagesPerBook) AND in_text) AS strongest,
+          max(ranked_row) FILTER (WHERE place=1) AS best_row
+        FROM placed GROUP BY source_id)
+      SELECT p.source_id, p.text_id, p.page, best_order, p.wording, p.missing_word, p.in_text, matching_pages, strongest
+      FROM books JOIN temp.\(table) p ON p.rowid=best_row ORDER BY best_order, p.preference
       """
     ).map { row in
       let page = RankedPage(row[0..<7])
@@ -524,6 +527,7 @@ extension Store {
 
   /// Checks only the lines with the term, because comparing every line of every page is slow.
   private func appearsOnlyInRunningHeads(_ term: String, _ text: String, _ heads: Set<String>) -> Bool {
+    if isPlainlyOutsideRunningHeads(term, text, heads) { return false }
     var remaining = text
     var isInHeads = false
     while let found = rangeOfWordForm(term, in: remaining) {
