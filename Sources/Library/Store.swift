@@ -88,6 +88,8 @@ let switchedOnPacksKey = "subject_packs"
 final class Store {
   typealias Row = [String]
   static let schemaVersion = 15
+  /// Any part of a larger index beyond this is read without a mapping.
+  private static let mappedIndexBytes = 1 << 30
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -110,6 +112,8 @@ final class Store {
     }
     connection = opened
     sqlite3_busy_timeout(connection, 3000)
+    // Without a mapping, macOS's SQLite releases and reclaims its page cache for every page a search scores.
+    if !writable { try run("PRAGMA mmap_size=\(Store.mappedIndexBytes)") }
     addTextFunction("folded_for_matching", foldedForMatching)
     addTextFunction("rejoined_words", rejoinedWords)
     addTextFunction("useful_character_count") { String(usefulCharacterCount($0)) }
