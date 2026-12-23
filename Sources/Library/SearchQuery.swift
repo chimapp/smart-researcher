@@ -16,6 +16,8 @@ struct Wording {
   let references: [SubjectReference]
   let phrases: [[String]]
   let keywords: [String]
+  /// Common words the search leaves out, kept so that results can still show them.
+  var skippedWords: [String] = []
   var terms: [String] { keywords + phrases.joined() }
 }
 
@@ -37,6 +39,8 @@ private let apostrophes: Set<Character> = ["'", "\u{2019}", "\u{02BC}"]
 private let commonWords: Set<String> = [
   "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with",
 ]
+
+func isCommonWord(_ word: String) -> Bool { commonWords.contains(word.lowercased()) }
 
 /// Leaves out the single letters an apostrophe cuts off, such as in "Weber's" and "l'éducation":
 /// a page about Weber need not say "Weber's".
@@ -112,11 +116,12 @@ extension Store {
     let wordings = try queries.map { query in
       let (references, remainder) = subjectReferences(inQuery: query, packs: packs)
       let (phrases, keywords) = phrasesAndKeywords(remainder)
-      let meaningful = keywords.filter { !commonWords.contains($0.lowercased()) }
+      let meaningful = keywords.filter { !isCommonWord($0) }
       // Common words are searched only when nothing else is left.
       let hasOtherTerms = !(meaningful.isEmpty && phrases.isEmpty && references.isEmpty)
       let wording = Wording(
-        references: references + filterReferences, phrases: phrases, keywords: hasOtherTerms ? meaningful : keywords)
+        references: references + filterReferences, phrases: phrases, keywords: hasOtherTerms ? meaningful : keywords,
+        skippedWords: hasOtherTerms ? keywords.filter(isCommonWord) : [])
       guard wording.terms.count <= maxTermsPerWording, !(wording.terms.isEmpty && wording.references.isEmpty)
       else { throw LibraryError(.invalidSearch) }
       return wording

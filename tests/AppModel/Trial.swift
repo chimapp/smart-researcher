@@ -121,13 +121,35 @@ struct AppTrial {
     precondition(
       library.sourceSearch.openedBook != nil && !library.sourceSearch.foundNothing,
       "sorting earlier results does not cancel a new search")
-    func boldWords(_ passage: String, _ words: [String]) -> [String] {
-      let marked = highlighted(passage, words: words)
+    func boldWords(
+      _ passage: String, _ words: [String], phrases: [[String]] = [], commonWords: [String] = []
+    ) -> [String] {
+      let marked = highlighted(passage, words: words, phrases: phrases, commonWords: commonWords)
       return marked.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
         .map { String(marked[$0.range].characters) }
     }
     precondition(boldWords("Two conditions, one Soil.", ["condition", "soil"]) == ["conditions", "Soil"])
     precondition(boldWords("虛構的三角洲研究", ["三角洲"]) == ["三角洲"])
+    let quotation = "The rain, and to the soil it gives and takes. And more."
+    let boldInQuotation = boldWords(quotation, ["rain", "soil", "gives"], commonWords: ["the", "and", "to"])
+    precondition(
+      boldInQuotation == ["The", "rain", "and", "to", "the", "soil", "gives", "and"],
+      "common words of a search are bold beside its other words only: \(boldInQuotation)")
+    let quoted = try Store().searchRequest(["\u{201C}The rain and the soil"]).wordings[0]
+    precondition(
+      quoted.keywords == ["rain", "soil"] && quoted.skippedWords == ["The", "and", "the"],
+      "a quotation without its closing mark keeps its common words for bold text")
+    let soilPhrase = [["the", "soil", "and", "the", "rain"]]
+    let boldPhrase = boldWords("The soil, and\nthe rain. The soil dried and the rain went.", [], phrases: soilPhrase)
+    precondition(boldPhrase == ["The soil, and\nthe rain"], "a quoted phrase is bold only as a whole: \(boldPhrase)")
+    let boldInCutPhrase = boldWords("The town had the soil and the", [], phrases: soilPhrase)
+    precondition(
+      boldInCutPhrase == ["the", "soil", "and", "the"],
+      "a phrase the passage cuts off is bold where its words stand together: \(boldInCutPhrase)")
+    precondition(boldWords("虛構的三角洲研究", [], phrases: [["三角洲"]]) == ["三角洲"])
+    precondition(boldWords("The soils of the soil.", [], phrases: [["soil"]]) == ["soil"], "a quoted word is exact")
+    let boldBeside = boldWords("Rain on the soil and the rain.", ["rain"], phrases: [["the", "soil"]])
+    precondition(boldBeside == ["Rain", "the soil", "rain"], "a phrase and a keyword: \(boldBeside)")
     precondition(boldWords("Costs (net) rose.", ["(net", "a+"]).count <= 1, "symbols in a search are plain text")
     let longPassage = String(repeating: "early words ", count: 40) + "famine " + String(repeating: "later words ", count: 40)
     let cut = shortened(longPassage, toBytes: 210, around: ["famine"])
