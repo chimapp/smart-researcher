@@ -5,7 +5,7 @@ import json
 import sqlite3
 import tempfile
 
-from hardening import ROOT, Lab, write_pdf
+from hardening import ROOT, Lab, mark_as_version, write_pdf
 from search_quality import write_unicode_pdfs
 
 # Page lines that differ only in a number would count as a running head.
@@ -134,8 +134,8 @@ def word_form_ranking(lab):
             drop table stem_search;
             create virtual table stem_search using fts5(body, title_keywords, content='', detail='column',
                 tokenize='porter unicode61 remove_diacritics 2');
-            insert into stem_search(rowid,body,title_keywords) select rowid,body,title_keywords from text_search;
-            pragma user_version=11;""")
+            insert into stem_search(rowid,body,title_keywords) select rowid,body,title_keywords from text_search;""")
+        mark_as_version(index, 11)
     lab.driver("open")
     check()
     print("PASS: other word forms rank by relevance and count as mentions, also after an upgrade")

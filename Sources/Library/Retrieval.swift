@@ -8,7 +8,7 @@ struct Hit: Identifiable {
   let text: String
   let fileIdentity: String
   let warning: String
-  var author = ""
+  var publication = PublicationDetails()
   var otherLocationCount = 0
   var otherFilenames: [String] = []
   var citedReferences: [String] = []
@@ -45,7 +45,10 @@ struct Hit: Identifiable {
     }
     if !revision.isEmpty { citation["revision"] = revision }
     if isRecognized { citation["recognized_from_scan"] = true }
-    if !author.isEmpty { citation["unverified_author"] = author }
+    for (name, value) in [
+      ("author", publication.author), ("publisher", publication.publisher), ("year", publication.year),
+      ("first_published", publication.firstPublishedYear),
+    ] where !value.isEmpty { citation["unverified_" + name] = value }
     if !citedReferences.isEmpty { citation["cites_as"] = citedReferences }
     if otherLocationCount > 0 {
       citation["same_text_elsewhere"] =
@@ -73,7 +76,7 @@ extension Store {
         """
         SELECT d.source_id,d.path,d.title,t.body,d.file_identity,d.warning,d.sha256,p.page_label,
             (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label),
-            p.recognized
+            p.recognized, d.author, d.publisher, d.published_year, d.first_published_year
         FROM documents d
         JOIN document_pages p ON p.source_id=d.source_id JOIN text_search t ON t.rowid=p.text_id
         WHERE d.source_id=? AND p.page=CAST(? AS INTEGER)
@@ -90,6 +93,7 @@ extension Store {
     hit.pageLabel = row[7]
     hit.pageLabelRepeats = !hit.pageLabel.isEmpty && (Int(row[8]) ?? 0) > 1
     hit.isRecognized = row[9] == "1"
+    hit.publication = PublicationDetails(author: row[10], publisher: row[11], year: row[12], firstPublishedYear: row[13])
     return hit
   }
 

@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unicodedata
 
-from hardening import ROOT, Lab, read_index, write_pdf
+from hardening import ROOT, Lab, mark_as_version, read_index, write_pdf
 from search_quality import write_unicode_pdfs
 
 FILLER = "\n".join(["Unrelated opening sentence of this invented page."] * 14) + "\n"
@@ -49,8 +49,8 @@ def split_and_joined_words(lab):
             drop table stem_search;
             create virtual table stem_search using fts5(body, title_keywords, content='',
                 tokenize='porter unicode61 remove_diacritics 2');
-            insert into stem_search(rowid,body,title_keywords) select rowid,body,title_keywords from text_search;
-            pragma user_version=12;""")
+            insert into stem_search(rowid,body,title_keywords) select rowid,body,title_keywords from text_search;""")
+        mark_as_version(index, 12)
     lab.driver("open")
     check()
     (lab.library / "Hyphen.pdf").unlink()

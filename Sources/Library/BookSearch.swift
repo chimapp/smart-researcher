@@ -9,10 +9,10 @@ private struct PageLocation {
   let warning: String
   let documentSHA256: String
   let titleKeywords: String
-  let author: String
   let pageLabel: String
   let pageLabelRepeats: Bool
   let isRecognized: Bool
+  let publication: PublicationDetails
 
   init(_ row: Store.Row) {
     sourceID = row[0]
@@ -23,10 +23,10 @@ private struct PageLocation {
     warning = row[5]
     documentSHA256 = row[6]
     titleKeywords = row[7].lowercased()
-    author = row[8]
     pageLabel = row[9]
     pageLabelRepeats = !pageLabel.isEmpty && (Int(row[10]) ?? 0) > 1
     isRecognized = row[11] == "1"
+    publication = PublicationDetails(author: row[8], publisher: row[12], year: row[13], firstPublishedYear: row[14])
   }
 }
 
@@ -471,7 +471,7 @@ extension Store {
       SELECT d.source_id,d.path,d.title,p.page,d.file_identity,d.warning,d.sha256,d.title_keywords,
           d.author, p.page_label,
           (SELECT count(*) FROM document_pages q WHERE q.source_id=p.source_id AND q.page_label=p.page_label),
-          p.recognized
+          p.recognized, d.publisher, d.published_year, d.first_published_year
       FROM document_pages p JOIN documents d ON d.source_id=p.source_id
       WHERE p.text_id=CAST(?1 AS INTEGER) AND instr(folded_for_matching('/'||d.path),?2)>0
           AND instr(d.attribution,?3)>0 AND (?4='' OR d.source_id=?4)
@@ -490,7 +490,7 @@ extension Store {
       sourceID: cited.sourceID, path: cited.path, title: cited.title, page: cited.page,
       text: withPassage ? String(try passage(for: page, request).prefix(600)) : "", fileIdentity: cited.fileIdentity,
       warning: cited.warning)
-    hit.author = cited.author
+    hit.publication = cited.publication
     hit.revision = revisionLabel(cited.documentSHA256)
     hit.pageLabel = cited.pageLabel
     hit.pageLabelRepeats = cited.pageLabelRepeats

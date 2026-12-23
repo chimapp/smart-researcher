@@ -25,14 +25,15 @@ enum ShotSettings {
 
 func sampleHit(
   _ title: String, page: Int, text: String, format: String = "pdf", chapter: String = "", author: String = "",
-  matchingPages: Int? = nil, missingWord: String = ""
+  publisher: String = "", year: String = "", firstPublishedYear: String = "", matchingPages: Int? = nil, missingWord: String = ""
 ) -> Hit {
   var hit = Hit(
     sourceID: String(title.utf8.reduce(UInt64(5381)) { $0 &* 33 &+ UInt64($1) }, radix: 16, uppercase: true),
     path: "Shelf/\(title).\(format)", title: title, page: page, text: text,
     fileIdentity: "", warning: "")
   hit.pageLabel = chapter
-  hit.author = author
+  hit.publication = PublicationDetails(
+    author: author, publisher: publisher, year: year, firstPublishedYear: firstPublishedYear)
   hit.matchingPages = matchingPages
   hit.missingWord = missingWord
   return hit
@@ -164,22 +165,22 @@ func run() async throws {
     "A Fictional Study of River Deltas", page: 42,
     text:
       "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read.",
-    author: "Ines Varga", matchingPages: 23)
+    author: "Ines Varga", publisher: "Lagoon University Press", year: "2004", firstPublishedYear: "1961", matchingPages: 178)
   model.sourceSearch.hasSearched = true
   model.sourceSearch.pages = [deltas]
   try window("10-check-source-code", section: .checkSource)
 
   ShotSettings.checkQuery = "delta front sediment"
   model.sourceSearch.searchedWords = ["delta", "front", "sediment"]
-  model.sourceSearch.matchingBooks = 14
-  model.sourceSearch.hasMoreBooks = true
+  model.sourceSearch.matchingBooks = 54
   model.sourceSearch.pages = []
   model.sourceSearch.books = [
     deltas,
     sampleHit(
       "Silence and the Novel (edited volume)", page: 17,
       text: "Chapter 3 by Ines Varga. Silence in letters becomes a form of resistance for the narrator.",
-      format: "epub", chapter: "Chapter 3: Letters", matchingPages: 1),
+      format: "epub", chapter: "Chapter 3: Letters", author: "Mara Inventa; Tomas Fabel", publisher: "Reed & Quill",
+      year: "2019", matchingPages: 1),
     sampleHit(
       "Coastal Landforms: An Invented Reader", page: 118,
       text: "Where the delta front meets open water, fine silt settles in layers that record each flood season.",
@@ -190,8 +191,8 @@ func run() async throws {
   try window("11-check-source-books-zh", chinese: true, section: .checkSource, height: 760)
 
   model.sourceSearch.openedBook = deltas
-  model.sourceSearch.matchingPages = 23
-  model.sourceSearch.hasMorePages = true
+  model.sourceSearch.matchingPages = 178
+  model.sourceSearch.pageStep = 5
   model.sourceSearch.pages = [
     deltas,
     sampleHit(

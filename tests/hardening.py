@@ -62,6 +62,13 @@ def read_index(lab):
     return sqlite3.connect((lab.profile / "library.sqlite").as_uri() + "?mode=ro", uri=True)
 
 
+def mark_as_version(index, version):
+    """Call last when a test turns an index back into an older one. Publication columns came with version 14."""
+    for column in ["publisher", "published_year", "first_published_year"]:
+        index.execute(f"alter table documents drop column {column}")
+    index.execute(f"pragma user_version={version}")
+
+
 class Lab:
     def __init__(self, home, reader=READER, limits=None):
         self.home = home
@@ -306,7 +313,7 @@ def large_documents(home):
         db.execute("update documents set page_count=0, sha256='', warning='File exceeds 256 MB' where source_id=?",
                    (heavy_id,))
         db.execute("alter table documents drop column copying_restricted")
-        db.execute("pragma user_version=9")
+        mark_as_version(db, 9)
     lab.driver("open")
     assert lab.driver("scan", timeout=60) == "1", "only files an older version found too large are read again"
     assert warnings() == expected, warnings()
@@ -345,7 +352,7 @@ def copy_restricted(lab):
         db.execute("update documents set warning='Copying restricted by publisher', page_count=0, copying_restricted=0 "
                    "where path='Restricted.pdf'")
         db.execute("insert into state values('reads_copy_restricted', '0')")
-        db.execute("pragma user_version=11")
+        mark_as_version(db, 11)
     lab.driver("open")
     assert lab.driver("scan") == "1", "only the PDF an older version left out is read"
     assert_read()
@@ -355,7 +362,7 @@ def copy_restricted(lab):
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
         db.execute("update documents set warning=? where path='Restricted.pdf'", (locked,))
         db.execute("alter table documents drop column copying_restricted")
-        db.execute("pragma user_version=10")
+        mark_as_version(db, 10)
     lab.driver("open")
     lab.driver("scan")
     assert_read()

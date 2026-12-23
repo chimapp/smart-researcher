@@ -43,12 +43,13 @@ struct RowList<Item: Identifiable, Row: View>: View {
 }
 
 struct RowButtonStyle: ButtonStyle {
+  var verticalPadding: CGFloat = 9
   @State private var isHovered = false
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .multilineTextAlignment(.leading)
-      .padding(.horizontal, 14).padding(.vertical, 9)
+      .padding(.horizontal, 14).padding(.vertical, verticalPadding)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Color.primary.opacity(configuration.isPressed ? 0.09 : isHovered ? 0.04 : 0))
       .contentShape(Rectangle())
@@ -158,6 +159,26 @@ struct SecondaryButtonStyle: ButtonStyle {
         Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07), in: RoundedRectangle(cornerRadius: 8))
       .contentShape(RoundedRectangle(cornerRadius: 8))
       .modifier(KeyboardFocusRing(cornerRadius: 8))
+  }
+}
+
+/// Small square buttons for moving through a long list.
+struct StepButtonStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var isEnabled
+  @State private var isHovered = false
+  var isCurrent = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.body.weight(isCurrent ? .semibold : .regular)).monospacedDigit()
+      .foregroundStyle(isCurrent ? Color.white : isEnabled ? .primary : .secondary.opacity(0.5))
+      .padding(.horizontal, 6).frame(minWidth: 30, minHeight: 30)
+      .background(
+        isCurrent ? Palette.accent : Color.primary.opacity(!isEnabled ? 0 : configuration.isPressed ? 0.14 : isHovered ? 0.07 : 0),
+        in: RoundedRectangle(cornerRadius: 7))
+      .contentShape(RoundedRectangle(cornerRadius: 7))
+      .onHover { isHovered = $0 }
+      .modifier(KeyboardFocusRing(cornerRadius: 7))
   }
 }
 

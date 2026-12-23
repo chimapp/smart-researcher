@@ -15,7 +15,7 @@ CONTAINER = """<?xml version="1.0"?>
 </container>"""
 
 
-def write_epub(path, chapters, title="Wetland Studies", author="A. Fictional", encryption=None):
+def write_epub(path, chapters, title="Wetland Studies", author="A. Fictional", encryption=None, more_metadata=""):
     """chapters is a list of (heading, paragraphs). encryption is the Algorithm of an encrypted resource."""
     manifest = "".join(
         f'<item id="c{number}" href="text/c{number}.xhtml" media-type="application/xhtml+xml"/>'
@@ -23,7 +23,7 @@ def write_epub(path, chapters, title="Wetland Studies", author="A. Fictional", e
     spine = "".join(f'<itemref idref="c{number}"/>' for number in range(len(chapters)))
     package = (f'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
                f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title>'
-               f'<dc:creator>{author}</dc:creator></metadata><manifest>{manifest}</manifest>'
+               f'<dc:creator>{author}</dc:creator>{more_metadata}</metadata><manifest>{manifest}</manifest>'
                f'<spine>{spine}</spine></package>')
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip")

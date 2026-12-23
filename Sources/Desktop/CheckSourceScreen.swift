@@ -20,11 +20,14 @@ struct CheckSourceScreen: View {
       HStack(spacing: 10) {
         TextField(text("Source code from ChatGPT, or words to find", "ChatGPT 提供的來源編號，或要找的字詞"), text: $query)
           .textFieldStyle(.roundedBorder)
+          .overlay(alignment: .trailing) {
+            // Inside the field, so nothing moves when it comes and goes.
+            if search.isSearching { ProgressView().controlSize(.small).padding(.trailing, 8) }
+          }
         if queryIsSourceID {
           Text(text("Page or section", "頁碼或段落")).foregroundStyle(.secondary)
           TextField("", text: $pageNumber).textFieldStyle(.roundedBorder).frame(width: 64)
         }
-        if search.isSearching { ProgressView().controlSize(.small) }
         Button(text("Find", "搜尋")) { model.find(trimmedQuery, page: Int(pageNumber) ?? 1) }
           .buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canFind)
       }.controlSize(.large)
@@ -44,7 +47,7 @@ struct CheckSourceScreen: View {
       } else if let book = search.openedBook {
         openedBook(book)
       } else if let page = search.pages.first, search.books.isEmpty {
-        bookHeader(page, detail: page.author)
+        bookHeader(page)
         RowList(items: [page]) { hit in pageRow(hit, passage: AttributedString(String(hit.text.prefix(400))), lines: 4) }
       } else {
         bookList
@@ -55,6 +58,8 @@ struct CheckSourceScreen: View {
           .font(.callout).foregroundStyle(.secondary)
       }
     }
+    // After the new rows are in place; clicked at the bottom, they would otherwise start out of sight.
+    .onChange(of: [search.bookStep, search.pageStep]) { scrollToBook(nil) }
   }
 
   private var bookTotal: String {
@@ -73,7 +78,7 @@ struct CheckSourceScreen: View {
     HStack {
       Text(bookTotal).font(.headline)
       Spacer()
-      if search.books.count > 1 {
+      if search.bookSteps.itemCount > 1 {
         Picker(text("Sort", "排序"), selection: Binding(get: { search.bookOrder }, set: { model.sortBooks(by: $0) })) {
           Text(text("Best match", "最相關")).tag(BookOrder.bestMatch)
           Text(text("Most pages", "最多頁")).tag(BookOrder.mostPages)
@@ -81,10 +86,9 @@ struct CheckSourceScreen: View {
       }
     }
     RowList(items: search.books) { book in bookRow(book).id(book.sourceID) }
-    if search.hasMoreBooks {
-      Button(text("Show More Books", "顯示更多書")) { model.showMoreBooks() }
-        .buttonStyle(SecondaryButtonStyle()).frame(maxWidth: .infinity)
-    }
+    StepBar(
+      steps: search.bookSteps, text: text,
+      caption: { text("Showing \($0) of \($1) books", "第 \($0) 本，共 \($1) 本") }, show: model.showBooks)
   }
 
   /// A book found only by its title has no pages to list, so its row opens the file.
@@ -98,12 +102,14 @@ struct CheckSourceScreen: View {
         scrollToBook(nil)
       }
     } label: {
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(book.title).font(.headline).lineLimit(1)
-          Text(book.author).font(.callout).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
-          Spacer(minLength: 8)
-          rowAction(isTitleOnly ? openInViewerLabel(for: book, text) : mentionCount(book, text))
+      VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(book.title).font(.headline).lineLimit(1)
+            Spacer(minLength: 8)
+            rowAction(isTitleOnly ? openInViewerLabel(for: book, text) : mentionCount(book, text))
+          }
+          publicationLine(book)
         }
         if isTitleOnly {
           Text(text("Only the title or a heading mentions this", "只有書名或標題提到")).foregroundStyle(.secondary)
@@ -113,10 +119,10 @@ struct CheckSourceScreen: View {
         missingWordNote(book)
       }
     }
-    .buttonStyle(RowButtonStyle())
+    .buttonStyle(RowButtonStyle(verticalPadding: 14))
   }
 
-  private func bookHeader(_ book: Hit, detail: String) -> some View {
+  private func bookHeader(_ book: Hit, mentions: String = "") -> some View {
     HStack(spacing: 10) {
       if search.canReturnToBooks {
         Button {
@@ -128,9 +134,10 @@ struct CheckSourceScreen: View {
         .buttonStyle(SecondaryButtonStyle()).keyboardShortcut("[", modifiers: .command)
         .help(text("Back to all books", "返回所有書")).accessibilityLabel(text("Back to all books", "返回所有書"))
       }
-      VStack(alignment: .leading, spacing: 1) {
+      VStack(alignment: .leading, spacing: 2) {
         Text(book.title).font(.headline).lineLimit(2)
-        if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+        publicationLine(book)
+        if !mentions.isEmpty { Text(mentions).font(.callout).foregroundStyle(.secondary) }
       }
       Spacer(minLength: 8)
       Button(openInViewerLabel(for: book, text)) { model.openInDefaultViewer(book) }
@@ -139,16 +146,22 @@ struct CheckSourceScreen: View {
   }
 
   @ViewBuilder private func openedBook(_ book: Hit) -> some View {
-    bookHeader(book, detail: [mentionTotal(book), book.author].filter { !$0.isEmpty }.joined(separator: " · "))
+    bookHeader(book, mentions: mentionTotal(book))
     if !search.foundOnlyInTitle {
       RowList(items: search.pages) { hit in pageRow(hit, passage: highlightedPassage(hit), lines: 2) }
     }
-    if search.hasMorePages {
-      Button(book.format.hasFixedPages ? text("Show More Pages", "顯示更多頁") : text("Show More Sections", "顯示更多段落")) {
-        model.showMorePages()
-      }
-      .buttonStyle(SecondaryButtonStyle()).frame(maxWidth: .infinity)
-    }
+    StepBar(
+      steps: search.pageSteps, text: text,
+      caption: {
+        book.format.hasFixedPages
+          ? text("Showing \($0) of \($1) pages", "第 \($0) 筆，共 \($1) 頁")
+          : text("Showing \($0) of \($1) sections", "第 \($0) 筆，共 \($1) 段")
+      }, show: model.showPages)
+  }
+
+  @ViewBuilder private func publicationLine(_ book: Hit) -> some View {
+    let line = publicationSummary(book.publication, text)
+    if !line.isEmpty { Text(line).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(line) }
   }
 
   private func pageRow(_ hit: Hit, passage: AttributedString, lines: Int) -> some View {
@@ -204,6 +217,56 @@ struct CheckSourceScreen: View {
       Text(text("Without “\(hit.missingWord)”", "沒有「\(hit.missingWord)」")).font(.callout).foregroundStyle(.secondary)
     }
   }
+}
+
+/// « ‹ 1 2 3 … 9 › » under a list that is longer than one step.
+private struct StepBar: View {
+  let steps: ListSteps
+  let text: Localizer
+  let caption: (_ shown: String, _ total: Int) -> String
+  let show: (Int) -> Void
+
+  var body: some View {
+    if steps.count > 1 {
+      HStack(spacing: 4) {
+        Text(caption(shownItems(steps), steps.itemCount)).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+        Spacer(minLength: 12)
+        arrow("chevron.left.2", text("First", "最前"), to: 1)
+        arrow("chevron.left", text("Previous", "上一組"), to: steps.current - 1)
+        ForEach(Array(steps.shortcuts.enumerated()), id: \.offset) { _, step in
+          if let step {
+            Button("\(step)") { if step != steps.current { show(step) } }
+              .buttonStyle(StepButtonStyle(isCurrent: step == steps.current))
+              .help(shownItems(ListSteps(itemCount: steps.itemCount, current: step)))
+              .accessibilityAddTraits(step == steps.current ? .isSelected : [])
+          } else {
+            Text("…").foregroundStyle(.secondary).frame(minWidth: 30).accessibilityHidden(true)
+          }
+        }
+        arrow("chevron.right", text("Next", "下一組"), to: steps.current + 1)
+        arrow("chevron.right.2", text("Last", "最後"), to: steps.count)
+      }
+    }
+  }
+
+  private func shownItems(_ steps: ListSteps) -> String {
+    let shown = steps.shownItems
+    return shown.count == 1 ? "\(shown.lowerBound)" : "\(shown.lowerBound)–\(shown.upperBound)"
+  }
+
+  private func arrow(_ icon: String, _ label: String, to step: Int) -> some View {
+    Button { show(step) } label: { Image(systemName: icon).font(.callout.weight(.semibold)) }
+      .buttonStyle(StepButtonStyle()).disabled(step == steps.current || !(1...steps.count).contains(step))
+      .help(label).accessibilityLabel(label)
+  }
+}
+
+/// Author, publisher and year, leaving out what the file does not state.
+func publicationSummary(_ publication: PublicationDetails, _ text: Localizer) -> String {
+  let first = publication.firstPublishedYear
+  let year = first.isEmpty
+    ? publication.year : text("\(publication.year) (first published \(first))", "\(publication.year)（初版 \(first)）")
+  return [publication.author, publication.publisher, year].filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
 /// How often a listed book mentions the search.

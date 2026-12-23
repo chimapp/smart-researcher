@@ -59,10 +59,10 @@ site-screens: .build/bin/screens
 	SR_TEST_HOME="$(CURDIR)/.build/site-screens/profile" "$(SITE_SCREENS_APP)/Contents/MacOS/screens" site/screens --site
 
 .build/bin/mcp: $(LIB) $(wildcard Sources/MCP/*.swift) Makefile | .build/bin
-	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/Retrieval.swift Sources/Library/SearchQuery.swift Sources/Library/BookSearch.swift Sources/Library/PageBreaks.swift Sources/Library/Excerpts.swift Sources/Library/QuoteMatching.swift Sources/Library/SearchFolding.swift Sources/Library/SubjectPacks.swift Sources/Library/ChapterAndVerse.swift Sources/Library/BiblePack.swift Sources/Library/IdentifierPack.swift Sources/MCP/*.swift -o $@
+	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/PublicationDetails.swift Sources/Library/Retrieval.swift Sources/Library/SearchQuery.swift Sources/Library/BookSearch.swift Sources/Library/PageBreaks.swift Sources/Library/Excerpts.swift Sources/Library/QuoteMatching.swift Sources/Library/SearchFolding.swift Sources/Library/SubjectPacks.swift Sources/Library/ChapterAndVerse.swift Sources/Library/BiblePack.swift Sources/Library/IdentifierPack.swift Sources/MCP/*.swift -o $@
 
-.build/bin/reader: Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift Makefile | .build/bin
-	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift -o $@
+.build/bin/reader: Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/PublicationDetails.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift Makefile | .build/bin
+	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/PublicationDetails.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift -o $@
 
 .build/bin/driver: $(LIB) tests/Mac/main.swift Makefile | .build/bin
 	xcrun swiftc $(FLAGS) $(LIB) tests/Mac/main.swift -o $@
@@ -108,6 +108,7 @@ app-test: app .build/bin/driver .build/bin/model-test
 	python3 tests/search_quality.py && python3 tests/benchmark.py
 	python3 tests/book_search.py
 	python3 tests/printed_text.py
+	python3 tests/book_details.py
 	python3 tests/search_speed.py
 
 verify: doctor check desktop-test package-test .build/bin/driver .build/bin/model-test

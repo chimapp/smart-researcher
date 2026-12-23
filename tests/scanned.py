@@ -8,7 +8,7 @@ import tempfile
 import time
 import unicodedata
 
-from hardening import DRIVER, READER, ROOT, Lab, read_index
+from hardening import DRIVER, READER, ROOT, Lab, mark_as_version, read_index
 
 ENGLISH = ("Sediment builds the delta front each spring. The same pattern returns in later chapters and "
            "shapes how the coastline is read. Silence in letters becomes a form of resistance for the "
@@ -132,10 +132,10 @@ def upgrade_from_version_6(lab):
         db.execute("alter table documents drop column copying_restricted")
         db.execute("update documents set warning='1 pages without text' where path='Scans/Mixed notes.pdf'")
         db.execute("update documents set warning='No text found · check scan' where path='Scans/Cover only.pdf'")
-        db.execute("pragma user_version=6")
+        mark_as_version(db, 6)
     lab.driver("open")
     with read_index(lab) as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 13
+        assert db.execute("pragma user_version").fetchone()[0] == 14
         rereads = {path for (path,) in db.execute("select path from documents where file_identity='' and sha256=''")}
     assert rereads == {"Scans/Mixed notes.pdf", "Scans/Cover only.pdf"}, rereads
     assert lab.driver("scan-pages", timeout=300) == "2 2"
@@ -154,7 +154,7 @@ def recovery_of_dropped_pages(lab):
         db.execute("insert into stem_search(rowid,body,title_keywords) values(900000,'12 ','Two columns')")
         db.execute("update document_pages set text_id=900000, recognized=0, page_label='xii' where page=1 and source_id=?",
                    (source_id(lab, numbered),))
-        db.execute("pragma user_version=12")
+        mark_as_version(db, 12)
     lab.driver("open")
     with read_index(lab) as db:
         waiting = db.execute("select d.path from pages_to_recognize r join documents d using(source_id)").fetchall()
@@ -191,10 +191,10 @@ def letter_pairs(lab):
         db.execute("drop table stem_search")
         db.execute("alter table documents drop column running_heads")
         db.execute("alter table documents drop column copying_restricted")
-        db.execute("pragma user_version=7")
+        mark_as_version(db, 7)
     lab.driver("open")
     with read_index(lab) as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 13
+        assert db.execute("pragma user_version").fetchone()[0] == 14
         waiting = {page for (page,) in db.execute("select page from pages_to_recognize")}
     assert waiting == {1, 2}, waiting
     with sqlite3.connect(lab.profile / "library.sqlite") as db:

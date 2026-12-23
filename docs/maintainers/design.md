@@ -21,7 +21,7 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 - **First run.** English and Traditional Chinese. Choose one folder; the app shows the file count, online-only items, time and free space, and asks before any work over a minute. Reading runs in the background with a progress bar.
 - **Pause.** A pause stops reading at once and lasts until **Continue**. Checking for new files works during reading and during a pause. Changing or removing the folder needs a pause first.
 - **Connection.** **Copy** buttons fill in what ChatGPT asks for: the absolute helper path, with no wrapper, arguments or version number, so updates keep it valid. **Test Connection** starts the helper and lists its tools; ChatGPT's last search is shown separately.
-- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. **Check a Source** opens the cited page or section and the original file. Typed words list the books that mention them, then the pages of the chosen book.
+- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. **Check a Source** opens the cited page or section and the original file. Typed words list the books that mention them, then the pages of the chosen book, 20 at a time with numbered buttons.
 - **Help.** Files that cannot be read are listed with the reason. Problems show plain words, a next step and an [error code](error-codes.md), never a stack trace.
 
 ## Tools and evidence
@@ -48,6 +48,8 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 **Several wordings and partial matches.** Search matches words, not meaning, so ChatGPT sends synonyms and translations in the same call. Scores are scaled by each wording's best and merged. When fewer than six books have every word, searches of three to eight words also show pages missing one, last and with that word named. Quoted phrases always have to match.
 
 **Text as printed.** Lines end inside words, so a word split by a line-end hyphen is also indexed whole with its neighbours, as are words with soft hyphens or joined letters such as "ﬃ". A possessive or elided letter ("Weber's", "l'éducation") is not required. The folder filter ignores case and accents. A quotation, or a quoted phrase of four or more words, may run over a page break: running heads and page numbers between the pages are skipped, and the result says it continues on the next page. A footnote at the foot of the page still hides it.
+
+**Publication details.** Books are listed with author, publisher and year, and the first year when the work is older; `read_passage` returns them as unverified. They come from the file's own properties and from a copyright page among its first 12 pages, which needs two signs such as a © year and an ISBN. Copyright lines about pictures or quoted Bibles are skipped, as are the dates of electronic copies. Names that software fills in, such as "user", are dropped. The date a PDF was made is never shown as a publication year. What the file does not state stays blank, as do Chinese copyright pages for now.
 
 **Ranking.** A separate Porter-stem index finds other English word forms after exact ones, because stemming joins unrelated words such as general and generate. Quoted phrases stay exact. A line repeated at the edge of at least a quarter of a PDF's pages (five at least), or anywhere on half of them, is a running head: matches only there rank last, and excerpts omit it. Reading and quote checking keep the page text verbatim.
 

@@ -271,13 +271,12 @@ func newSourceID() -> String {
   String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
 }
 
-func titleKeywords(filename: String, title: String, author: String) -> String {
-  ([filename] + [title, author].filter { !$0.isEmpty && $0 != filename }).joined(separator: " ")
-}
-
 private let documentColumns =
   "source_id,path,file_identity,title,page_count,warning,sha256,title_keywords,author,attribution,copying_restricted"
+private let publicationColumns = "publisher,published_year,first_published_year"
 private let documentInsert = "INSERT INTO documents(\(documentColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER))"
+private let publishedDocumentInsert =
+  "INSERT INTO documents(\(documentColumns),\(publicationColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,?,?)"
 
 extension Store {
   func scan(
@@ -492,18 +491,21 @@ extension Store {
         continue
       }
       if identity == previous?.fileIdentity && !extraction.pages.isEmpty { progress.changed += 1 }
-      let title = extraction.embeddedTitle.isEmpty ? filename : extraction.embeddedTitle
-      let author = extraction.embeddedAuthor
+      let embeddedTitle = cleanedTitle(extraction.embeddedTitle)
+      let title = embeddedTitle.isEmpty ? filename : embeddedTitle
+      let publication = extraction.publicationDetails
+      let author = publication.author
       let keywords = titleKeywords(filename: filename, title: title, author: author)
       let warning = extraction.pagesToRecognize.isEmpty ? extraction.warning : awaitingRecognitionWarning
       try transaction {
         if let previous { try removeDocument(previous.sourceID) }
         try run(
-          documentInsert,
+          publishedDocumentInsert,
           [
             sourceID, path, identity, title, String(extraction.pages.count), warning,
             extraction.sha256.isEmpty ? "" : opened.sha256, keywords, author, foldedForMatching(keywords),
-            extraction.isCopyRestricted ? "1" : "0",
+            extraction.isCopyRestricted ? "1" : "0", publication.publisher, publication.year,
+            publication.firstPublishedYear,
           ])
         try addPages(extraction.pages, labels: extraction.pageLabels, to: sourceID, keywords: keywords)
         try updateRunningHeads(of: sourceID)
@@ -642,7 +644,10 @@ extension Store {
     }
     func updateFile(_ file: PagesOfFile) throws {
       try transaction {
-        for copy in file.copies { try updateRunningHeads(of: copy[2]) }
+        for copy in file.copies {
+          try updateRunningHeads(of: copy[2])
+          try updatePublicationDetails(of: copy[2])
+        }
       }
       try run(
         """
@@ -741,11 +746,12 @@ extension Store {
     keywords: String
   ) throws {
     let details = try run(
-      "SELECT page_count, warning, copying_restricted FROM documents WHERE source_id=?", [original.sourceID])[0]
+      "SELECT page_count,warning,copying_restricted,\(publicationColumns) FROM documents WHERE source_id=?",
+      [original.sourceID])[0]
     try run(
-      documentInsert,
+      publishedDocumentInsert,
       [sourceID, path, identity, original.title, details[0], details[1], original.sha256, keywords,
-       original.author, foldedForMatching(keywords), details[2]])
+       original.author, foldedForMatching(keywords)] + details[2...])
     try run(
       "INSERT INTO document_pages SELECT ?, page, text_id, page_label, recognized FROM document_pages WHERE source_id=?",
       [sourceID, original.sourceID])
@@ -759,13 +765,5 @@ extension Store {
       """, [sourceID])
     try refreshTitleKeywords(ofDocument: sourceID)
     try updateRunningHeads(of: sourceID)
-  }
-
-  private func refreshTitleKeywords(ofDocument sourceID: String) throws {
-    for row in try run(
-      "SELECT DISTINCT text_id FROM document_pages WHERE source_id=?", [sourceID])
-    {
-      try refreshTitleKeywords(ofText: row[0])
-    }
   }
 }

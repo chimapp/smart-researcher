@@ -11,6 +11,64 @@ struct AppTrial {
     throw LibraryError(.unexpected, "Timed out waiting for the app at line \(line)")
   }
 
+  /// 45 books, one of them with 41 matching sections, browsed 20 at a time.
+  @MainActor static func checkNumberedLists(_ model: LibraryModel, folder: URL) async throws {
+    func shortcuts(_ current: Int, of count: Int) -> [Int?] {
+      ListSteps(itemCount: count * ListSteps.itemsPerStep, current: current).shortcuts
+    }
+    precondition(shortcuts(2, of: 3) == [1, 2, 3])
+    precondition(shortcuts(1, of: 9) == [1, 2, 3, 4, 5, nil, 9])
+    precondition(shortcuts(5, of: 9) == [1, nil, 4, 5, 6, nil, 9])
+    precondition(shortcuts(8, of: 9) == [1, nil, 5, 6, 7, 8, 9])
+    precondition(ListSteps(itemCount: 41, current: 3).shownItems == 41...41 && ListSteps(itemCount: 0).count == 0)
+
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for number in 1...44 {
+      try "An invented heron stands in marsh \(number).".write(
+        to: folder.appendingPathComponent("Marsh \(number).txt"), atomically: true, encoding: .utf8)
+    }
+    let longSections = (1...41).map { "Heron \($0). " + String(repeating: "Invented reeds sway. ", count: 130) }
+    try longSections.joined(separator: "\n").write(
+      to: folder.appendingPathComponent("Long.txt"), atomically: true, encoding: .utf8)
+    model.chooseFolder(folder)
+    try await waitUntil { !model.isBusy }
+    model.find("heron", page: 1)
+    try await waitUntil { model.sourceSearch.hasSearched && !model.sourceSearch.isSearching }
+    func showBooks(_ step: Int) async throws -> [String] {
+      model.showBooks(step: step)
+      try await waitUntil { !model.sourceSearch.isChangingList }
+      precondition(model.sourceSearch.bookSteps.current == step)
+      return model.sourceSearch.books.map(\.sourceID)
+    }
+    let first = model.sourceSearch.books.map(\.sourceID)
+    let last = try await showBooks(3), second = try await showBooks(2)
+    precondition(first.count == 20 && second.count == 20 && last.count == 5 && Set(first + second + last).count == 45)
+    let firstAgain = try await showBooks(1)
+    precondition(firstAgain == first, "going back shows the same books")
+    _ = try await showBooks(3)
+    model.sortBooks(by: .mostPages)
+    try await waitUntil { !model.sourceSearch.isChangingList }
+    precondition(model.sourceSearch.bookSteps.current == 1 && model.sourceSearch.books[0].filename == "Long.txt")
+    _ = try await showBooks(2)
+    let listed = model.sourceSearch.books.map(\.sourceID)
+    model.sortBooks(by: .mostPages)
+    try await waitUntil { !model.sourceSearch.isChangingList }
+    model.openBook(model.sourceSearch.books[0])
+    try await waitUntil { model.sourceSearch.openedBook != nil && !model.sourceSearch.isChangingList }
+    precondition(model.sourceSearch.pages.map(\.page) == Array(1...20) && model.sourceSearch.pageSteps.count == 3)
+    model.showPages(step: 3)
+    try await waitUntil { !model.sourceSearch.isChangingList }
+    precondition(model.sourceSearch.pages.map(\.page) == [41])
+    model.closeBook()
+    _ = try await showBooks(2)
+    model.openBook(model.sourceSearch.books[3])
+    try await waitUntil { model.sourceSearch.openedBook != nil && !model.sourceSearch.isChangingList }
+    model.closeBook()
+    precondition(
+      model.sourceSearch.bookSteps.current == 2 && model.sourceSearch.books.map(\.sourceID) == listed,
+      "closing a book returns to the same place in the list")
+  }
+
   @MainActor static func main() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard environment["SR_TEST_HOME"] != nil, let readerPath = environment["SR_TEST_READER"] else {
@@ -51,8 +109,10 @@ struct AppTrial {
     library.closeBook()
     precondition(library.sourceSearch.openedBook == nil && library.sourceSearch.books.count == 2, "the list is still there")
     library.sortBooks(by: .mostPages)
-    try await waitUntil { library.sourceSearch.bookOrder == .mostPages && !library.sourceSearch.isSearching }
-    precondition(library.sourceSearch.books.count == 2 && !library.sourceSearch.hasMoreBooks)
+    precondition(
+      !library.sourceSearch.isSearching && library.sourceSearch.books.count == 2, "sorting keeps the list and is no new search")
+    try await waitUntil { library.sourceSearch.bookOrder == .mostPages && !library.sourceSearch.isChangingList }
+    precondition(library.sourceSearch.books.count == 2 && library.sourceSearch.bookSteps.count == 1)
     library.find("royal staff", page: 1)
     precondition(
       library.sourceSearch.isSearching && library.sourceSearch.books.count == 2, "earlier results stay while searching")
@@ -393,6 +453,7 @@ struct AppTrial {
     try await waitUntil { !arriving.isBusy }
     for file in [waitingPDF, addedPDF, restrictedPDF] { try FileManager.default.removeItem(at: file) }
 
+    try await checkNumberedLists(relaunched, folder: folder.deletingLastPathComponent().appendingPathComponent("Many files"))
     relaunched.chooseFolder(nil)
     try await waitUntil { !relaunched.isBusy }
     precondition(!relaunched.hasFolder)

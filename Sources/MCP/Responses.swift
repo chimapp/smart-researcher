@@ -49,7 +49,7 @@ extension Hit {
     if title != (filename as NSString).deletingPathExtension && title != filename {
       summary["unverified_title"] = shortened(title, toBytes: 120)
     }
-    if !author.isEmpty { summary["unverified_author"] = shortened(author, toBytes: 80) }
+    if !publication.author.isEmpty { summary["unverified_author"] = shortened(publication.author, toBytes: 80) }
     if !warning.isEmpty { summary["warning"] = warning }
     if !pageLabel.isEmpty {
       if format.hasFixedPages {

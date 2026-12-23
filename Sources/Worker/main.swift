@@ -208,7 +208,7 @@ struct TextPart {
   let paragraphs: [String]
 }
 
-func sectioned(_ parts: [TextPart], title: String = "", author: String = "") -> Extraction {
+func sectioned(_ parts: [TextPart], title: String = "", author: String = "", publisher: String = "", date: String = "") -> Extraction {
   var pages = [String]()
   var labels = [String]()
   var totalTextBytes = 0
@@ -231,7 +231,8 @@ func sectioned(_ parts: [TextPart], title: String = "", author: String = "") -> 
   guard pages.count <= maxPageCount * 4 else { return Extraction(warning: "Text limit exceeded") }
   guard !pages.isEmpty else { return Extraction(warning: "No text found") }
   return Extraction(
-    pages: pages, pageLabels: labels, embeddedTitle: printable(title), embeddedAuthor: printable(author))
+    pages: pages, pageLabels: labels, embeddedTitle: printable(title), embeddedAuthor: printable(author),
+    embeddedPublisher: printable(publisher), embeddedDate: printable(date))
 }
 
 func paragraphs(of text: String) -> [String] {
@@ -475,8 +476,11 @@ func extractEPUB(_ bytes: Data) -> Extraction {
     parts.append(chapterText(String(decoding: chapter, as: UTF8.self)))
   }
   let title = firstMatch("<dc:title\\b[^>]*>(.*?)</dc:title>", in: package).map(decodingEntities) ?? ""
-  let author = firstMatch("<dc:creator\\b[^>]*>(.*?)</dc:creator>", in: package).map(decodingEntities) ?? ""
-  return sectioned(parts, title: title, author: author)
+  let authors = allMatches("<dc:creator\\b[^>]*>(.*?)</dc:creator>", in: package).map(decodingEntities)
+  let publisher = firstMatch("<dc:publisher\\b[^>]*>(.*?)</dc:publisher>", in: package).map(decodingEntities) ?? ""
+  // Conversion tools add dates of their own, marked with another event.
+  let date = firstMatch("<dc:date(?![^>]*event=[\"'](?!publication|original))[^>]*>(.*?)</dc:date>", in: package) ?? ""
+  return sectioned(parts, title: title, author: authors.joined(separator: "; "), publisher: publisher, date: date)
 }
 
 /// Reads the document from standard input, an already opened read-only descriptor.

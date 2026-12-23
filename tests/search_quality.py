@@ -8,7 +8,7 @@ import tempfile
 import subprocess
 import unicodedata
 
-from hardening import DRIVER, ROOT, Lab, read_index, write_pdf
+from hardening import DRIVER, ROOT, Lab, mark_as_version, read_index, write_pdf
 
 BOOK = ["Fictional front matter of the lamp study.",
         "The lamp of the sanctuary burns through the night watch.",
@@ -117,7 +117,7 @@ def pilot_upgrade(lab):
     assert json.loads((lab.profile / "settings.json").read_text())["path"] == str(root)
     assert lab.driver("scan") == "1"
     assert len(lab.search("upgrade")["matches"]) == 1
-    assert query_count(lab, "pragma user_version") == 13
+    assert query_count(lab, "pragma user_version") == 14
     print("PASS: pilot 0.2 index upgraded by rebuilding for the same folder; helper waits for the app")
 
 
@@ -372,9 +372,9 @@ def word_forms_and_running_heads(lab):
         db.execute("drop table stem_search")
         db.execute("alter table documents drop column running_heads")
         db.execute("alter table documents drop column copying_restricted")
-        db.execute("pragma user_version=8")
+        mark_as_version(db, 8)
     lab.driver("open")
-    assert query_count(lab, "pragma user_version") == 13
+    assert query_count(lab, "pragma user_version") == 14
     check()
     (lab.library / "Floods.pdf").unlink()
     lab.driver("scan")

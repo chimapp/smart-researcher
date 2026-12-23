@@ -87,7 +87,7 @@ let switchedOnPacksKey = "subject_packs"
 
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 13
+  static let schemaVersion = 14
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -122,14 +122,21 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && (6...12).contains(version) {
+      if hasOutdatedSchema && (6...13).contains(version) {
         if version == 6 { try addPageRecognition() }
         if version <= 7 { try queueMisreadLetterPairs() }
         if version <= 8 { try addRunningHeads() }
         if version <= 9 { try rereadLargeFiles() }
         if version <= 10 { try separateCopyRestrictedPDFs() }
         if version <= 11 { try rereadCopyRestrictedPDFs() }
-        try rebuildTextSearch()
+        if version <= 12 { try rebuildTextSearch() }
+        try addPublicationDetails()
+        hasOutdatedSchema = false
+        // Gives back the space of an older search table; without room to do so, new files use that space.
+        if version <= 12 {
+          _ = try? run("VACUUM")
+          _ = try? run("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
       }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
@@ -161,7 +168,8 @@ final class Store {
           title TEXT NOT NULL, page_count INTEGER NOT NULL, warning TEXT NOT NULL,
           sha256 TEXT NOT NULL, title_keywords TEXT NOT NULL, author TEXT NOT NULL,
           attribution TEXT NOT NULL, running_heads TEXT NOT NULL DEFAULT '',
-          copying_restricted INTEGER NOT NULL DEFAULT 0)
+          copying_restricted INTEGER NOT NULL DEFAULT 0, publisher TEXT NOT NULL DEFAULT '',
+          published_year TEXT NOT NULL DEFAULT '', first_published_year TEXT NOT NULL DEFAULT '')
       """)
     try run("CREATE INDEX IF NOT EXISTS documents_by_sha256 ON documents(sha256)")
     try run(
@@ -296,12 +304,21 @@ final class Store {
       try createStemSearch()
       try run("INSERT INTO stem_search(rowid,body,title_keywords) \(stemmedText) FROM text_search")
       try rereadPagesWithoutText()
+      try run("PRAGMA user_version=13")
+    }
+  }
+
+  /// Version 13 showed only the author, just as the file's own properties spelled it.
+  private func addPublicationDetails() throws {
+    try transaction {
+      for column in ["publisher", "published_year", "first_published_year"] {
+        try run("ALTER TABLE documents ADD COLUMN \(column) TEXT NOT NULL DEFAULT ''")
+      }
+      for document in try run("SELECT source_id FROM documents WHERE page_count>0") {
+        try updatePublicationDetails(of: document[0])
+      }
       try run("PRAGMA user_version=\(Store.schemaVersion)")
     }
-    hasOutdatedSchema = false
-    // Gives back the space of the older table; without room to do so, new files use that space.
-    _ = try? run("VACUUM")
-    _ = try? run("PRAGMA wal_checkpoint(TRUNCATE)")
   }
 
   /// Caller holds a transaction. Version 12 and older took a page for empty when macOS failed to read its image,
@@ -747,6 +764,8 @@ extension Extraction {
     pageLabels = try values.decodeIfPresent([String].self, forKey: .pageLabels) ?? []
     embeddedTitle = try values.decodeIfPresent(String.self, forKey: .embeddedTitle) ?? ""
     embeddedAuthor = try values.decodeIfPresent(String.self, forKey: .embeddedAuthor) ?? ""
+    embeddedPublisher = try values.decodeIfPresent(String.self, forKey: .embeddedPublisher) ?? ""
+    embeddedDate = try values.decodeIfPresent(String.self, forKey: .embeddedDate) ?? ""
     warning = try values.decodeIfPresent(String.self, forKey: .warning) ?? ""
     sha256 = try values.decodeIfPresent(String.self, forKey: .sha256) ?? ""
     pagesToRecognize = try values.decodeIfPresent([Int].self, forKey: .pagesToRecognize) ?? []
@@ -759,6 +778,8 @@ struct Extraction: Codable {
   var pageLabels: [String] = []
   var embeddedTitle = ""
   var embeddedAuthor = ""
+  var embeddedPublisher = ""
+  var embeddedDate = ""
   var warning = ""
   var sha256 = ""
   /// Physical page numbers, not the PDF's own labels.
