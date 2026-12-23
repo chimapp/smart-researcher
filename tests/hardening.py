@@ -434,6 +434,8 @@ def hostile_pdf(lab):
                                   input=json.dumps(dict(jsonrpc="2.0", id=1, method="initialize")) + "\n").stdout
         app_version = plistlib.loads((HELPERS.parent / "Info.plist").read_bytes())["CFBundleShortVersionString"]
         assert json.loads(greeting)["result"]["serverInfo"]["version"] == app_version, greeting
+        assert "In every citation, even a repeated one, give author, title and page" in json.loads(greeting)["result"]["instructions"], greeting
+        assert "source_id is only for tool calls: never show it" in json.loads(greeting)["result"]["instructions"], greeting
     finally:
         listener.close()
     print("PASS: hostile PDF actions inert; embedded instructions returned only as quoted data")

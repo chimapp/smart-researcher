@@ -18,7 +18,7 @@ struct CheckSourceScreen: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       HStack(spacing: 10) {
-        TextField(text("Source code from ChatGPT, or words to find", "ChatGPT 提供的來源編號，或要找的字詞"), text: $query)
+        TextField(text("Book and page, or words to find", "書名和頁碼，或要找的字詞"), text: $query)
           .textFieldStyle(.roundedBorder)
           .overlay(alignment: .trailing) {
             // Inside the field, so nothing moves when it comes and goes.
@@ -42,13 +42,15 @@ struct CheckSourceScreen: View {
       } else if !search.hasSearched {
         emptyState(
           icon: "doc.text.magnifyingglass",
-          message: text("Paste a source code from ChatGPT to see the original page,\nor type words to see which books mention them.",
-                        "貼上 ChatGPT 提供的來源編號，查看原始頁面；\n或輸入字詞，看看哪些書提到。"))
+          message: text("Type a book and page from ChatGPT, such as “Book title, PDF p. 12”, to see the page,\nor type words to see which books mention them.",
+                        "輸入 ChatGPT 提供的書名和頁碼，例如「書名，PDF 第 12 頁」，查看該頁；\n或輸入字詞，看看哪些書提到。"))
       } else if let book = search.openedBook {
         openedBook(book)
-      } else if let page = search.pages.first, search.books.isEmpty {
-        bookHeader(page)
-        RowList(items: [page]) { hit in pageRow(hit, passage: AttributedString(String(hit.text.prefix(400))), lines: 4) }
+      } else if !search.pages.isEmpty && search.books.isEmpty {
+        ForEach(search.pagesByBook, id: \.first!.sourceID) { pages in
+          bookHeader(pages[0])
+          RowList(items: pages) { hit in pageRow(hit, passage: AttributedString(String(hit.text.prefix(400))), lines: 4) }
+        }
       } else {
         bookList
       }

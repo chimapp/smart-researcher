@@ -167,6 +167,53 @@ struct AppTrial {
     }
   }
 
+  /// A citation copied from ChatGPT opens its page; anything else stays a search for words.
+  @MainActor static func checkBookAndPage(_ library: LibraryModel) async throws {
+    func opened(_ query: String) async throws -> [String] {
+      library.find(query, page: 1)
+      try await waitUntil { !library.sourceSearch.isSearching }
+      let search = library.sourceSearch
+      return search.books.isEmpty && search.openedBook == nil
+        ? search.pages.map { "\($0.filename.prefix(8)) \($0.page)" } : ["words"]
+    }
+    func check(_ cases: [(String, [String])]) async throws {
+      for (query, expected) in cases {
+        let found = try await opened(query)
+        precondition(found == expected, "\(query): \(found), not \(expected)")
+      }
+    }
+    try await check([
+      ("The Daily Table, p. 2", ["Author A 2"]), ("daily table PDF page 2", ["Author A 2"]),
+      ("Author A, *The Daily Table* (2019), p. 40, PDF pp. 2\u{2013}3.", ["Author A 2"]),
+      ("Invented Writer, \u{201C}A Chapter,\u{201D} in Author B - The Royal Staff, ed. Someone, p. 40 (PDF p. 2)", ["Author B 2"]),
+      ("page 2 of The Royal Staff", ["Author B 2"]), ("Invented Writer, Royal Staff, p. 2", ["Author B 2"]),
+      ("Invented Other Writer, Staff, p. 2", []), ("Author, Invented & Author, PDF p. 2", []),
+      ("Soil 第 2 頁", ["Soil.pdf 2"]), ("soil.pdf p. 2", ["Soil.pdf 2"]),
+      ("Author, PDF p. 2", ["Author A 2", "Author B 2"]),
+      ("shepherd", ["words"]), ("shepherd p. 2", []), ("p. 2", []),
+    ])
+    library.find("Soil, p. 9", page: 1)
+    try await waitUntil { library.problem != nil }
+    precondition(library.problem?.code == .pageUnavailable, "a page the book does not have is named as the problem")
+
+    let labelled = "UPDATE document_pages SET page_label=? WHERE page=? AND source_id=(SELECT source_id FROM documents WHERE path LIKE '%Daily Table%')"
+    let store = try Store(writable: true)
+    try store.run(labelled, ["2", "1"])
+    try store.run(labelled, ["41", "2"])
+    try await check([
+      ("Daily Table, p. 41", ["Author A 2"]), ("Daily Table, p. 2", ["Author A 1", "Author A 2"]),
+      ("Daily Table, p. 41 (PDF p. 2)", ["Author A 2"]), ("Daily Table, PDF p. 2", ["Author A 2"]),
+    ])
+    for page in ["1", "2"] { try store.run(labelled, ["", page]) }
+
+    // Another book's title can hold the words that are this file's whole name.
+    let setAttribution = "UPDATE documents SET attribution=? WHERE path LIKE '%Daily Table%'"
+    let attribution = try store.run("SELECT attribution FROM documents WHERE path LIKE '%Daily Table%'")[0][0]
+    try store.run(setAttribution, [attribution + " [soil]"])
+    try await check([("Soil, p. 2", ["Soil.pdf 2"])])
+    try store.run(setAttribution, [attribution])
+  }
+
   @MainActor static func main() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard environment["SR_TEST_HOME"] != nil, let readerPath = environment["SR_TEST_READER"] else {
@@ -256,6 +303,7 @@ struct AppTrial {
     try checkDistinctWordings()
     try checkQuestions()
     try await checkQuestionsOnScreen(library)
+    try await checkBookAndPage(library)
     library.showPreview(citation)
     precondition(library.preview?.document?.pageCount == 2)
 

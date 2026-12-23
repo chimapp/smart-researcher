@@ -21,7 +21,7 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 - **First run.** English and Traditional Chinese. Choose one folder; the app shows the file count, online-only items, time and free space, and asks before any work over a minute. Reading runs in the background with a progress bar.
 - **Pause.** A pause stops reading at once and lasts until **Continue**. Checking for new files works during reading and during a pause. Changing or removing the folder needs a pause first.
 - **Connection.** **Copy** buttons fill in what ChatGPT asks for: the absolute helper path, with no wrapper, arguments or version number, so updates keep it valid. **Test Connection** starts the helper and lists its tools; ChatGPT's last search is shown separately.
-- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. **Check a Source** opens the cited page or section and the original file. Typed words list the books that mention them, then the pages of the chosen book, 20 at a time with numbered buttons.
+- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. ChatGPT names the book and page, never the internal source ID. **Check a Source** opens a typed book and page, such as "Book title, PDF p. 12", and the original file; a number without "PDF" also finds the page with that label. Source IDs from earlier chats still work. Typed words list the books that mention them, then the pages of the chosen book, 20 at a time with numbered buttons.
 - **Help.** Files that cannot be read are listed with the reason. Problems show plain words, a next step and an [error code](error-codes.md), never a stack trace.
 
 ## Tools and evidence

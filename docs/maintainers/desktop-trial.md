@@ -18,12 +18,12 @@ Use a logged-in Apple silicon Mac and a disposable user profile or a consenting 
 
 | Prompt | Expected observation |
 |---|---|
-| Search my Academic Folder for shepherd. Read one matching page. Give the source ID, PDF page and exact sentence. | Packaged search and read. One Psalm 23 work, page 2. Verify against the original in the companion. |
+| Search my Academic Folder for shepherd. Read one matching page. Give the book, PDF page and exact sentence. | Packaged search and read. One Psalm 23 work, page 2. Verify against the original in the companion. |
 | Read the other author. How do they differ? | A fresh read from another folder. Daily provision versus a royal title. Naming the king would be an inference. |
 | Check that second quotation against the original and revise my paragraph to present both views. | Actual quote verification. Two distinct references retained. |
 | Find Babylon in this library. | A new search returns zero hits. No invented quotation. |
 
-5. Restart both apps. Ask for the original page again. Verify the same source ID and page, read access, last lookup indicator and the absence of repeated setup. Test a reboot with permission. Copy the generated sibling file `Extra/New work.pdf` to the demo folder, refresh and search for **covenant**. Remove only the test copy and verify the obsolete reference no longer resolves.
+5. Restart both apps. Ask for the original page again. Verify the same book and page, no source ID in the answer, read access, last lookup indicator and the absence of repeated setup. Test a reboot with permission. Copy the generated sibling file `Extra/New work.pdf` to the demo folder, refresh and search for **covenant**. Remove only the test copy and verify the obsolete reference no longer resolves.
 6. Disconnect the test server, use **Remove…** on the disposable profile and confirm originals still open. In a fresh conversation, verify the disabled server is unavailable. Restore any temporary client settings with the tester. Never remove an existing user's index.
 
 Summarize redacted results in the task's `result` in the [work queue](../../harness/tasks.json). Record the exact failing step if a screen, entitlement, permission or runtime differs. Repeat the relevant checks on the researcher's account and on a signed upgrade under P07–P08.
