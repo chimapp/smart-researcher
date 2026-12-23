@@ -170,9 +170,8 @@ final class LibraryModel: ObservableObject {
   @Published var switchingPack: String?
   /// Set only when a switch is still running after a second, so quick switches show no spinner.
   @Published var isSwitchingPackSlowly = false
-  @Published var readsCopyRestricted = false
-  @Published var confirmingCopyRestricted = false
-  @Published var isSwitchingCopyRestricted = false
+  /// PDFs marked "no copying" by their publisher; they are read, and listed in Library.
+  @Published var copyRestrictedPaths: [String] = []
   /// Files to read when a pause began, so the count carries on instead of starting over.
   private var filesToReadBeforePausing = 0
   /// Check for New Files was clicked while another check or the page reading was running.
@@ -198,14 +197,13 @@ final class LibraryModel: ObservableObject {
   var hasFilesNotDownloaded: Bool {
     scanStatus == notDownloadedStatus || fileWarnings.contains { $0.message == notDownloadedWarning }
   }
-  var copyRestrictedFileCount: Int { fileWarnings.filter { $0.message == copyingRestrictedWarning }.count }
-  var isBusy: Bool { activity != nil || isScanning || switchingPack != nil || isSwitchingCopyRestricted }
+  var isBusy: Bool { activity != nil || isScanning || switchingPack != nil }
 
   var filesToRead: Int { max(progress.needsReading, filesToReadBeforePausing) }
   var filesRead: Int { filesToRead - progress.needsReading + progress.handled }
   /// A check does not count, so buttons do not flicker each time one runs.
   private var isReading: Bool { isScanning && !isPaused && reading != nil }
-  private var isSwitching: Bool { activity != nil || switchingPack != nil || isSwitchingCopyRestricted }
+  private var isSwitching: Bool { activity != nil || switchingPack != nil }
   var canCheckForNewFiles: Bool {
     !isSwitching && !checkRequested && !showsCheckProgress && (!isReading || reading?.readsPages == true)
   }
@@ -273,7 +271,7 @@ final class LibraryModel: ObservableObject {
   /// The scan's own ending has run by the time this returns. The caller keeps the model busy, so no other starts.
   private func stopReading() async {
     pauseScan()
-    while isScanning || switchingPack != nil || isSwitchingCopyRestricted {
+    while isScanning || switchingPack != nil {
       try? await Task.sleep(nanoseconds: 20_000_000)
     }
   }
@@ -422,28 +420,6 @@ final class LibraryModel: ObservableObject {
     }
   }
 
-  /// Works while pages are being read: that reading stops, the choice is saved and reading carries on.
-  func switchCopyRestrictedReading(on switchingOn: Bool) {
-    guard activity == nil, switchingPack == nil, !isSwitchingCopyRestricted else { return }
-    isSwitchingCopyRestricted = true
-    let wasReading = isScanning
-    activeScan?.cancel()
-    Task {
-      while isScanning { try? await Task.sleep(nanoseconds: 50_000_000) }
-      let failure = await Task.detached(priority: .userInitiated) { () -> LibraryError? in
-        do {
-          try Store(writable: true).switchCopyRestrictedReading(on: switchingOn)
-          return nil
-        } catch { return LibraryError.wrapping(error) }
-      }.value
-      isSwitchingCopyRestricted = false
-      do { try reloadSummary() } catch { report(error) }
-      if wasReading { isPaused = false }
-      scan(trigger: .reading)
-      if let failure { report(failure) }
-    }
-  }
-
   func startPendingReading() { startReading() }
 
   private func startReading() {
@@ -453,12 +429,14 @@ final class LibraryModel: ObservableObject {
     if isScanning { readingRequested = true } else { scan(trigger: .reading) }
   }
 
-  func reloadSummary() throws {
-    let store = try Store(writable: true)
+  func reloadSummary() throws { try showSummary(of: Store(writable: true)) }
+
+  private func showSummary(of store: Store) throws {
     folderPath = try store.value(for: "root")
     let coverage = try store.coverage()
     totalFiles = coverage["total_files"] as? Int ?? 0
     searchableFiles = coverage["searchable_files"] as? Int ?? 0
+    copyRestrictedPaths = try store.copyRestrictedPaths()
     // Waiting pages are shown as work to start, not as files that cannot be searched.
     fileWarnings = try store.run(
       "SELECT path, warning FROM documents WHERE warning NOT IN ('', ?) ORDER BY path", [awaitingRecognitionWarning]
@@ -466,7 +444,6 @@ final class LibraryModel: ObservableObject {
     lastScan = ISO8601DateFormatter().date(from: try store.value(for: "lastScan"))
     scanStatus = try store.scanStatus()
     switchedOnPacks = Set(try store.enabledSubjectPacks().filter { !$0.isAlwaysOn }.map(\.id))
-    readsCopyRestricted = try store.readsCopyRestricted()
     savedPageCount = try store.savedPageCount()
     indexBytes = ["", "-wal"].reduce(0) { total, suffix in
       let file = Storage.indexFile.path + suffix
@@ -566,6 +543,8 @@ final class LibraryModel: ObservableObject {
               if update.isRecognizing && self.recognitionStartedAt == nil {
                 self.recognitionStartedAt = Date()
                 self.pagesReadBeforeResuming = update.pagesRecognized
+                // Every file has been read by now, and the pages can take hours. Read-only, so the reading never blocks it.
+                try? self.showSummary(of: Store())
                 if self.checkRequested {
                   cancellation.cancel()
                 } else {
@@ -573,7 +552,7 @@ final class LibraryModel: ObservableObject {
                     if trigger == .check { await self.keepCheckVisible(since: startedAt) }
                     guard self.activeScan === cancellation, !self.checkRequested else { return }
                     self.showsCheckProgress = false
-                    self.showOutcome(of: update, trigger)
+                    if trigger == .check { self.showOutcome(of: update, trigger) }
                   }
                 }
               }
@@ -604,8 +583,8 @@ final class LibraryModel: ObservableObject {
         filesToReadBeforePausing = 0
         pendingReading = nil
         reading = nil
-        // Once page reading began, the result was already shown.
-        if recognitionStartedAt == nil || showsCheckProgress { found = final }
+        // A requested check reported its result when page reading began.
+        if recognitionStartedAt == nil || showsCheckProgress || trigger != .check { found = final }
       case .needsApproval(let waiting):
         if waiting.pagesToRecognize > 0 { found = waiting }
         if !staysPaused && !readingRequested {

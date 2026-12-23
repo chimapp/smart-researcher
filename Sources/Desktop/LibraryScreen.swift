@@ -1,11 +1,13 @@
 import SwiftUI
 
+enum LibraryPart { case copyRestrictedFiles, unsearchableFiles, advancedOptions }
+
 struct LibraryScreen: View {
   @ObservedObject var model: LibraryModel
   let text: Localizer
   let chooseFolder: () -> Void
   let removeFolder: () -> Void
-  @Binding var showsAdvancedOptions: Bool
+  @Binding var expandedParts: Set<LibraryPart>
 
   var body: some View {
     if let activity = model.activity {
@@ -70,7 +72,6 @@ struct LibraryScreen: View {
       folderStatus
       if model.hasFilesNotDownloaded { notDownloadedNotice }
       if !model.fileWarnings.isEmpty { problemList }
-      if model.copyRestrictedFileCount > 0 && !model.readsCopyRestricted { copyRestrictedNotice }
       Divider().padding(.vertical, 2)
       HStack(spacing: 10) {
         Button(text("Check for New Files", "檢查新檔案")) { model.checkForNewFiles() }
@@ -107,7 +108,7 @@ struct LibraryScreen: View {
       }
       .fixedSize()
     } else if let outcome = model.checkOutcome {
-      Label(outcomePhrase(outcome, text), systemImage: "checkmark")
+      Label(outcomePhrase(outcome, isStillReading: model.isScanning && model.reading != nil, text), systemImage: "checkmark")
         .font(.callout).foregroundStyle(Palette.accent).lineLimit(1).layoutPriority(1)
     }
   }
@@ -169,6 +170,7 @@ struct LibraryScreen: View {
                 + text("on this Mac.", "空間。"))
         }
       }
+      if !model.copyRestrictedPaths.isEmpty { copyRestrictedList }
     }
   }
 
@@ -197,25 +199,12 @@ struct LibraryScreen: View {
   /// Field-specific search stays out of the way, collapsed, but is always there to switch.
   private var advancedOptions: some View {
     Card {
-      Button {
-        withAnimation(.easeOut(duration: 0.15)) { showsAdvancedOptions.toggle() }
-      } label: {
-        HStack(spacing: 8) {
-          Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            .rotationEffect(.degrees(showsAdvancedOptions ? 90 : 0))
-          Text(text("Advanced options", "進階選項")).font(.headline)
-          Spacer()
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      if showsAdvancedOptions {
+      expandButton(.advancedOptions) { Text(text("Advanced options", "進階選項")).font(.headline) }
+      if expandedParts.contains(.advancedOptions) {
         ForEach(optionalSubjectPacks, id: \.id) { pack in
           Divider()
           packRow(pack)
         }
-        Divider()
-        copyRestrictedRow
       }
     }
   }
@@ -241,44 +230,48 @@ struct LibraryScreen: View {
     }
   }
 
-  private var copyRestrictedRow: some View {
-    let title = text("Read PDFs marked “no copying”", "讀取標示為不可複製的 PDF")
-    return HStack(alignment: .top, spacing: 12) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(title)
-        Text(
-          text(
-            "Some publishers don’t allow copying from their PDFs. Turn this on only if your research use is allowed.",
-            "有些出版商不允許從 PDF 複製內容。請只在你的研究用途獲准時開啟。")
-        ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+  /// The whole line opens and closes the part, not only its arrow.
+  private func expandButton(_ part: LibraryPart, @ViewBuilder label: () -> some View) -> some View {
+    let isExpanded = expandedParts.contains(part)
+    return Button {
+      withAnimation(.easeOut(duration: 0.15)) { expandedParts.formSymmetricDifference([part]) }
+    } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          .rotationEffect(.degrees(isExpanded ? 90 : 0))
+        label().multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
       }
-      Spacer()
-      if model.isSwitchingCopyRestricted { ProgressView().controlSize(.small) }
-      Toggle(
-        title,
-        isOn: Binding(
-          get: { model.readsCopyRestricted },
-          set: { switchingOn in
-            if switchingOn { model.confirmingCopyRestricted = true } else { model.switchCopyRestrictedReading(on: false) }
-          })
-      )
-      .toggleStyle(.switch).labelsHidden().disabled(model.isSwitchingCopyRestricted || model.switchingPack != nil)
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .accessibilityValue(isExpanded ? text("Expanded", "已展開") : text("Collapsed", "已收合"))
   }
 
-  /// Offered beside the list, because few people would look for a switch in Advanced options.
-  private var copyRestrictedNotice: some View {
-    let count = model.copyRestrictedFileCount
-    return HStack(spacing: 10) {
-      Text(
-        text(
-          count == 1 ? "1 PDF is marked “no copying” by its publisher." : "\(count) PDFs are marked “no copying” by their publishers.",
-          "\(count) 個 PDF 被出版商標示為不可複製。")
-      ).fixedSize(horizontal: false, vertical: true)
+  private func fileRow(_ path: String, note: String = "") -> some View {
+    HStack(alignment: .firstTextBaseline) {
+      Text(URL(fileURLWithPath: path).lastPathComponent).lineLimit(1).truncationMode(.middle).help(path)
       Spacer()
-      if model.isSwitchingCopyRestricted { ProgressView().controlSize(.small) }
-      Button(count == 1 ? text("Read It…", "讀取⋯") : text("Read Them…", "讀取⋯")) { model.confirmingCopyRestricted = true }
-        .buttonStyle(SecondaryButtonStyle()).disabled(model.isSwitchingCopyRestricted)
+      if !note.isEmpty { Text(note).foregroundStyle(.secondary) }
+    }
+    .font(.callout).padding(.leading, 16)
+  }
+
+  private var copyRestrictedList: some View {
+    let count = model.copyRestrictedPaths.count
+    return VStack(alignment: .leading, spacing: 8) {
+      expandButton(.copyRestrictedFiles) {
+        Text(
+          text(
+            count == 1
+              ? "1 file is marked “no copying” by its publisher"
+              : "\(count) files are marked “no copying” by their publishers",
+            "其中 \(count) 個檔案被出版商標示為「不可複製」")
+        ).font(.callout).foregroundStyle(.secondary)
+      }
+      if expandedParts.contains(.copyRestrictedFiles) {
+        ForEach(model.copyRestrictedPaths, id: \.self) { fileRow($0) }
+      }
     }
   }
 
@@ -302,19 +295,13 @@ struct LibraryScreen: View {
 
   private var problemList: some View {
     let count = model.fileWarnings.count
-    return DisclosureGroup {
-      VStack(alignment: .leading, spacing: 8) {
-        ForEach(model.fileWarnings, id: \.self) { warning in
-          HStack(alignment: .firstTextBaseline) {
-            Text(URL(fileURLWithPath: warning.path).lastPathComponent).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Text(plainReason(for: warning.message, text)).foregroundStyle(.secondary)
-          }
-        }
-      }.font(.callout).padding(.top, 6)
-    } label: {
-      Text(text("\(fileCount(count, text)) can’t be searched", "\(count) 個檔案無法搜尋")).foregroundStyle(Palette.warning)
+    return VStack(alignment: .leading, spacing: 8) {
+      expandButton(.unsearchableFiles) {
+        Text(text("\(fileCount(count, text)) can’t be searched", "\(count) 個檔案無法搜尋")).foregroundStyle(Palette.warning)
+      }
+      if expandedParts.contains(.unsearchableFiles) {
+        ForEach(model.fileWarnings, id: \.self) { fileRow($0.path, note: plainReason(for: $0.message, text)) }
+      }
     }
   }
 }
-

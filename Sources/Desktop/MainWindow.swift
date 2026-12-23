@@ -18,7 +18,7 @@ struct FolderChoice {
   @Published var confirmingRemoval = false
   @Published var confirmingUninstall = false
   @Published var uninstallNeedsTrash = false
-  @Published var showsAdvancedOptions = false
+  @Published var expandedLibraryParts: Set<LibraryPart> = []
   @Published var folderChoice: FolderChoice?
 
   func chooseFolder(for model: LibraryModel, _ text: Localizer) {
@@ -68,7 +68,7 @@ struct MainWindow: View {
             case .library:
               LibraryScreen(
                 model: model, text: text, chooseFolder: { state.chooseFolder(for: model, text) },
-                removeFolder: { state.confirmingRemoval = true }, showsAdvancedOptions: $state.showsAdvancedOptions)
+                removeFolder: { state.confirmingRemoval = true }, expandedParts: $state.expandedLibraryParts)
             case .connect:
               ConnectScreen(model: model, text: text)
             case .checkSource:
@@ -211,17 +211,6 @@ private struct Confirmations: ViewModifier {
           text(
             "Finding references in your files takes \(durationPhrase(request.seconds, text)). Your files are not changed.",
             "在檔案中找出處需時\(durationPhrase(request.seconds, text))，檔案不會被改動。"))
-      }
-      .alert(
-        text("Read PDFs marked “no copying”?", "讀取標示為不可複製的 PDF？"), isPresented: $model.confirmingCopyRestricted
-      ) {
-        Button(text("Read", "讀取")) { model.switchCopyRestrictedReading(on: true) }
-        Button(text("Cancel", "取消"), role: .cancel) {}
-      } message: {
-        Text(
-          text(
-            "These PDFs open normally, but the publisher marked them as not for copying. Continue only if your use is allowed, such as for your own research.\n\nChatGPT will be able to read them when you ask. Your files are not changed. You can turn this off in Advanced options.",
-            "這些 PDF 可以正常開啟，但出版商標示為不可複製。請只在你的用途獲准時繼續，例如個人研究。\n\n你提問時，ChatGPT 可以讀取這些檔案。檔案不會被改動。你可以在「進階選項」中關閉。"))
       }
       .alert(text("Uninstall Smart Researcher?", "解除安裝 Smart Researcher？"), isPresented: $state.confirmingUninstall) {
         Button(text("Uninstall", "解除安裝"), role: .destructive) {

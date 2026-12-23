@@ -315,7 +315,7 @@ def large_documents(home):
 
 
 def copy_restricted(lab):
-    """The researcher's confirmation covers PDFs that open without a password, never locked ones."""
+    """PDFs marked "no copying" are read like others; ones that need a password stay closed."""
     lab.library.mkdir(parents=True)
     documents = {"Restricted.pdf": dict(pages=["Fictional saffron passage.", "Second saffron page."], forbidsCopying=True),
                  "Locked.pdf": dict(pages=["Fictional turmeric passage."], forbidsCopying=True, openPassword="closed"),
@@ -323,36 +323,34 @@ def copy_restricted(lab):
     subprocess.run([DRIVER, "write", lab.library], env=lab.env, input=json.dumps(documents), text=True, check=True,
                    timeout=30)
     originals_before = checksums(lab.library)
-    restricted, locked = "Copying restricted by publisher", "Locked or copying restricted"
+    locked = "Locked or copying restricted"
 
     def warnings():
         with read_index(lab) as db:
             return dict(db.execute("select path, warning from documents"))
 
-    unread = {"Restricted.pdf": restricted, "Locked.pdf": locked, "Open.pdf": ""}
+    def assert_read():
+        assert warnings() == {"Restricted.pdf": "", "Locked.pdf": locked, "Open.pdf": ""}, warnings()
+        match = lab.search("saffron")["matches"][0]
+        assert lab.invoke("read_passage", source_id=match["source_id"], page=1)["text"] == "Fictional saffron passage."
+        assert not lab.search("turmeric")["matches"], "a PDF that needs a password stays closed"
+        with read_index(lab) as db:
+            assert db.execute("select path from documents where copying_restricted=1").fetchall() == [("Restricted.pdf",)]
+
     lab.choose_and_scan()
-    assert warnings() == unread, warnings()
-    assert not lab.search("saffron")["matches"], "nothing is read before the researcher confirms"
+    assert_read()
 
-    lab.driver("copy-restricted-on")
-    assert lab.driver("scan") == "1", "only the restricted PDF is read again"
-    assert warnings() == dict(unread, **{"Restricted.pdf": ""}), warnings()
-    match = lab.search("saffron")["matches"][0]
-    assert lab.invoke("read_passage", source_id=match["source_id"], page=1)["text"] == "Fictional saffron passage."
-    assert not lab.search("turmeric")["matches"], "a PDF that needs a password stays closed"
-    shutil.copy(lab.library / "Restricted.pdf", lab.library / "Restricted copy.pdf")
-    lab.driver("scan")
-    lab.driver("repair")
-    lab.driver("scan")
-    assert len(lab.search("saffron")["matches"]) == 2, "the choice outlives a rebuild"
-
-    lab.driver("copy-restricted-off")
-    assert not lab.search("saffron")["matches"], "switching off forgets the text at once"
+    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        db.execute("delete from document_pages where source_id=(select source_id from documents where path='Restricted.pdf')")
+        db.execute("update documents set warning='Copying restricted by publisher', page_count=0, copying_restricted=0 "
+                   "where path='Restricted.pdf'")
+        db.execute("insert into state values('reads_copy_restricted', '0')")
+        db.execute("pragma user_version=11")
+    lab.driver("open")
+    assert lab.driver("scan") == "1", "only the PDF an older version left out is read"
+    assert_read()
     with read_index(lab) as db:
-        assert not db.execute("select count(*) from text_search where body like '%saffron%'").fetchone()[0]
-    lab.driver("scan")
-    assert warnings() == dict(unread, **{"Restricted copy.pdf": restricted}), warnings()
-    assert lab.search("paprika")["matches"], "other files are unaffected"
+        assert not db.execute("select 1 from state where key='reads_copy_restricted'").fetchone()
 
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
         db.execute("update documents set warning=? where path='Restricted.pdf'", (locked,))
@@ -360,10 +358,9 @@ def copy_restricted(lab):
         db.execute("pragma user_version=10")
     lab.driver("open")
     lab.driver("scan")
-    assert warnings()["Restricted.pdf"] == restricted, "an older index learns which PDFs can be offered"
-    (lab.library / "Restricted copy.pdf").unlink()
+    assert_read()
     assert checksums(lab.library) == originals_before
-    print("PASS: copy-restricted PDFs are read only after confirmation, locked ones never, and switching off forgets them")
+    print("PASS: PDFs marked no copying are read and counted, locked ones never, and older indexes catch up")
 
 
 class Listener:

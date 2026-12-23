@@ -86,7 +86,6 @@ final class IndexLock {
 let switchedOnPacksKey = "subject_packs"
 
 /// "1" once the researcher confirmed reading PDFs that open normally but forbid copying.
-let readsCopyRestrictedKey = "reads_copy_restricted"
 
 final class Store {
   typealias Row = [String]
@@ -128,6 +127,7 @@ final class Store {
         if version <= 8 { try addWordFormsAndRunningHeads() }
         if version <= 9 { try rereadLargeFiles() }
         if version <= 10 { try separateCopyRestrictedPDFs() }
+        try rereadCopyRestrictedPDFs()
         try storeWordFormPositions()
       }
       if !hasOutdatedSchema { try createSchema() }
@@ -258,6 +258,15 @@ final class Store {
     }
   }
 
+  /// Version 11 read PDFs marked "no copying" only after the researcher switched that on.
+  private func rereadCopyRestrictedPDFs() throws {
+    try transaction {
+      try run(
+        "UPDATE documents SET file_identity='', sha256='', warning='' WHERE warning='Copying restricted by publisher'")
+      try run("DELETE FROM state WHERE key='reads_copy_restricted'")
+    }
+  }
+
   /// Version 11 kept no word positions for other word forms, so their matches had no score.
   private func storeWordFormPositions() throws {
     try transaction {
@@ -342,13 +351,11 @@ final class Store {
     return try withExtendedLifetime(lock) {
       let previous = try? Store(writable: true)
       let switchedOnPacks = previous?.switchedOnPacksToKeep() ?? ""
-      let readsCopyRestricted = (try? previous?.readsCopyRestricted()) ?? false
       for suffix in ["", "-wal", "-shm"] {
         try? FileManager.default.removeItem(atPath: Storage.indexFile.path + suffix)
       }
       let store = try Store(writable: true)
       try store.keepSwitchedOnPacks(switchedOnPacks)
-      if readsCopyRestricted { try store.setValue("1", for: readsCopyRestrictedKey) }
       if let saved = SavedFolder.load() {
         let folder = URL(fileURLWithPath: saved.path, isDirectory: true)
         let unchanged = fileIdentity(folder, isDirectory: true) == saved.identity
@@ -469,10 +476,8 @@ final class Store {
       try run("DELETE FROM page_texts")
       try run("DELETE FROM documents")
       let switchedOnPacks = switchedOnPacksToKeep()
-      let readsCopyRestricted = try readsCopyRestricted()
       try run("DELETE FROM state")
       try keepSwitchedOnPacks(switchedOnPacks)
-      if readsCopyRestricted { try setValue("1", for: readsCopyRestrictedKey) }
       if let resolved, let identity {
         try setValue(resolved.path, for: "root")
         try setValue(identity, for: "identity")
@@ -489,25 +494,9 @@ final class Store {
     }
   }
 
-  func readsCopyRestricted() throws -> Bool { try value(for: readsCopyRestrictedKey) == "1" }
-
-  /// The next check reads the affected PDFs. Switching off forgets their text at once.
-  func switchCopyRestrictedReading(on switchingOn: Bool) throws {
-    guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
-    try withExtendedLifetime(lock) {
-      try transaction {
-        try setValue(switchingOn ? "1" : "0", for: readsCopyRestrictedKey)
-        if !switchingOn {
-          for document in try run("SELECT source_id FROM documents WHERE copying_restricted=1") {
-            try removePages(ofDocument: document[0])
-          }
-          try run(
-            "UPDATE documents SET page_count=0, copying_restricted=0, running_heads='', warning=? WHERE copying_restricted=1",
-            [copyingRestrictedWarning])
-        }
-        try run("UPDATE documents SET file_identity='', sha256='' WHERE warning=?", [copyingRestrictedWarning])
-      }
-    }
+  /// Searchable PDFs that open normally but are marked "no copying" by their publisher.
+  func copyRestrictedPaths() throws -> [String] {
+    try run("SELECT path FROM documents WHERE copying_restricted=1 AND page_count>0 ORDER BY path").map { $0[0] }
   }
 
   /// Caller holds a transaction.
@@ -610,13 +599,9 @@ let unreadableFormatWarnings = [
 
 /// Needs a password or a bookshop's licence; never read.
 let lockedWarning = "Locked or copying restricted"
-/// Opens without a password; read only once the researcher confirms.
-let copyingRestrictedWarning = "Copying restricted by publisher"
 let noTextWarning = "No text found · check scan"
 let awaitingRecognitionWarning = "Scanned pages not read yet"
 let renderCommand = "render"
-/// Last argument of the reader.
-let allowCopyRestrictedOption = "allow-copy-restricted"
 let recognizeCommand = "recognize"
 let maxPageImageSide = 3000
 let maxRecognizedPageCharacters = 20_000

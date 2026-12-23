@@ -89,8 +89,6 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
   switch warning {
   case noTextWarning:
     text("Scanned pages only, no text to search", "只有掃描圖片，沒有可搜尋的文字")
-  case copyingRestrictedWarning:
-    text("Marked “no copying”", "標示為不可複製")
   case lockedWarning:
     text("Protected by the publisher", "受出版商保護")
   case notDownloadedWarning:
@@ -216,11 +214,13 @@ func readingAmount(_ estimate: ReadingEstimate, _ text: Localizer) -> String {
   }
 }
 
-func outcomePhrase(_ outcome: CheckOutcome, _ text: Localizer) -> String {
+/// Leaves out "Done" while pages are still being read.
+func outcomePhrase(_ outcome: CheckOutcome, isStillReading: Bool, _ text: Localizer) -> String {
   if outcome.foundNothing { return text("No new files found.", "沒有新檔案。") }
   var parts = [String]()
   if outcome.added > 0 { parts.append(text("\(fileCount(outcome.added, text)) added", "新增 \(fileCount(outcome.added, text))")) }
   if outcome.changed > 0 { parts.append(text("\(fileCount(outcome.changed, text)) updated", "更新 \(fileCount(outcome.changed, text))")) }
   if outcome.removed > 0 { parts.append(text("\(fileCount(outcome.removed, text)) removed", "移除 \(fileCount(outcome.removed, text))")) }
-  return text("Done: ", "完成：") + parts.joined(separator: text(", ", "，"))
+  let changes = parts.joined(separator: text(", ", "，"))
+  return isStillReading ? changes : text("Done: ", "完成：") + changes
 }

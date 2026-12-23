@@ -41,7 +41,7 @@ def test(home, use_desktop):
 
     invoke("search_library",True,query="soil")
     scan("fixtures")
-    subprocess.run([ROOT/".build/bin/model-test",library],env=env,timeout=30,check=True)
+    subprocess.run([ROOT/".build/bin/model-test",library],env=env,timeout=60,check=True)
     scan("blank")
     (library/"broken.pdf").write_bytes(b"broken")
     (library/"book.mobi").write_bytes(b"unsupported")

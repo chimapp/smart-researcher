@@ -160,14 +160,14 @@ private func openDocument(_ url: URL) -> OpenedDocument? {
 }
 
 private func extractText(
-  _ document: OpenedDocument, format: DocumentFormat, reader: URL, allowsCopyRestricted: Bool,
+  _ document: OpenedDocument, format: DocumentFormat, reader: URL,
   isCancelled: @escaping @Sendable () -> Bool
 ) -> Extraction {
   guard document.byteCount <= maxDocumentBytes, !document.sha256.isEmpty else {
     return Extraction(warning: "File exceeds 1 GB")
   }
   let output = runReaders(
-    [readerProcess(reader, arguments: [format.rawValue] + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []), input: document.handle)],
+    [readerProcess(reader, arguments: [format.rawValue], input: document.handle)],
     maxSeconds: ReaderLimits.current.maxSeconds, isCancelled: isCancelled)
   guard let json = output.json else { return Extraction(warning: output.stopReason) }
   return (try? JSONDecoder().decode(Extraction.self, from: json)) ?? Extraction(warning: "Reader stopped")
@@ -175,14 +175,13 @@ private func extractText(
 
 /// One reader draws the pages from the untrusted document; a second recognizes text in the pixels alone.
 private func recognizePages(
-  _ pages: [Int], of document: OpenedDocument, reader: URL, allowsCopyRestricted: Bool,
+  _ pages: [Int], of document: OpenedDocument, reader: URL,
   isCancelled: @escaping @Sendable () -> Bool
 ) -> Recognition {
   let pixels = Pipe()
   let renderer = readerProcess(
     reader,
-    arguments: [renderCommand, pages.map(String.init).joined(separator: ",")]
-      + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []),
+    arguments: [renderCommand, pages.map(String.init).joined(separator: ",")],
     input: document.handle)
   renderer.standardOutput = pixels
   let recognizer = readerProcess(reader, arguments: [recognizeCommand], input: pixels)
@@ -397,7 +396,6 @@ extension Store {
       finished = true
       throw ReadingNeedsApproval(progress: progress)
     }
-    let allowsCopyRestricted = try readsCopyRestricted()
     var lastReport = Date()
     for path in documents.keys.sorted() {
       if isCancelled() { throw CancellationError() }
@@ -484,7 +482,7 @@ extension Store {
       progress.currentFile = url.lastPathComponent
       report(progress)
       let extraction = extractText(
-        opened, format: format, reader: reader, allowsCopyRestricted: allowsCopyRestricted,
+        opened, format: format, reader: reader,
         isCancelled: isCancelled)
       progress.parsed += 1
       if isCancelled() { throw CancellationError() }
@@ -605,7 +603,6 @@ extension Store {
   ) throws {
     progress.isRecognizing = true
     report(progress)
-    let allowsCopyRestricted = try readsCopyRestricted()
     let works = try run(
       """
       SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
@@ -634,7 +631,7 @@ extension Store {
         progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
         report(progress)
         let recognition = recognizePages(
-          batch, of: readable.opened, reader: reader, allowsCopyRestricted: allowsCopyRestricted,
+          batch, of: readable.opened, reader: reader,
           isCancelled: isCancelled)
         if isCancelled() { throw CancellationError() }
         let textByPage = recognition.sha256 == sha256

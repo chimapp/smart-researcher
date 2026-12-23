@@ -165,8 +165,6 @@ do {
   case "repair": _ = try Store.rebuildIndex()
   case "status": print(try store.scanStatus())
   case "bible-on", "bible-off": try store.switchSubjectPack(biblePack.id, on: command == "bible-on")
-  case "copy-restricted-on", "copy-restricted-off":
-    try store.switchCopyRestrictedReading(on: command == "copy-restricted-on")
   default: exit(2)
   }
 } catch {
