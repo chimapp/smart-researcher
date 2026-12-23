@@ -192,6 +192,17 @@ struct AppTrial {
       ("Author, PDF p. 2", ["Author A 2", "Author B 2"]),
       ("shepherd", ["words"]), ("shepherd p. 2", []), ("p. 2", []),
     ])
+    // People write a page number in many ways, also right after a Chinese title.
+    try await check([
+      "p. 2", "p 2", "p.2", "P. 2", "p2", "pp. 2-3", "pp.2, 3", "p. 2 to 3", "p. 2ff.", "pg 2", "pg. 2", "pg2", "page 2", "page2", "Page: 2",
+      "page no. 2", "page number 2", "page #2", "(p. 2)", "p. \u{FF12}", "PDF 2", "PDF2", "PDF p2", "PDF page: 2", "PDF page no. 2",
+      "第 2 頁", "第2頁", "第2页", "2頁", "2 页", "頁2", "頁 2", "頁碼 2", "页码：2", "第２頁", "第二頁", "第2-3頁", "第 2 至 3 頁", "2–3頁",
+      "PDF 第 2 頁", "，PDF第2頁", "PDF 頁 2", "PDF 2頁", "PDF 頁碼：2", "（PDF 第 2 頁）",
+    ].map { ("The Daily Table \($0)", ["Author A 2"]) })
+    try await check([
+      ("《The Daily Table》PDF第2頁", ["Author A 2"]), ("第 2 頁，The Daily Table", ["Author A 2"]), ("p. 2, The Daily Table", ["Author A 2"]),
+      ("The Daily Table, 2019, 2頁", ["Author A 2"]), ("soil p2", []), ("royal p2", []), ("The Daily Table 2", ["words"]), ("第 2 頁", []),
+    ])
     library.find("Soil, p. 9", page: 1)
     try await waitUntil { library.problem != nil }
     precondition(library.problem?.code == .pageUnavailable, "a page the book does not have is named as the problem")
@@ -203,6 +214,10 @@ struct AppTrial {
     try await check([
       ("Daily Table, p. 41", ["Author A 2"]), ("Daily Table, p. 2", ["Author A 1", "Author A 2"]),
       ("Daily Table, p. 41 (PDF p. 2)", ["Author A 2"]), ("Daily Table, PDF p. 2", ["Author A 2"]),
+    ])
+    try store.run(labelled, ["xii", "1"])
+    try await check([
+      ("Daily Table, p. xii", ["Author A 1"]), ("Daily Table, pp. XII\u{2013}xiv", ["Author A 1"]), ("Daily Table 第 xii 頁", ["Author A 1"]),
     ])
     for page in ["1", "2"] { try store.run(labelled, ["", page]) }
 
