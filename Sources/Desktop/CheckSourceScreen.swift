@@ -67,11 +67,11 @@ struct CheckSourceScreen: View {
     let partial = search.partialMatchBooks
     if full == 0 {
       return partial == 1
-        ? text("No book has every word. 1 book has all but one.", "沒有書包含所有字詞，有 1 本只缺一個。")
-        : text("No book has every word. \(partial) books have all but one.", "沒有書包含所有字詞，有 \(partial) 本只缺一個。")
+        ? text("No book has all these words together. 1 book has most of them.", "沒有書同時提到所有字詞，有 1 本提到大部分。")
+        : text("No book has all these words together. \(partial) books have most of them.", "沒有書同時提到所有字詞，有 \(partial) 本提到大部分。")
     }
     let found = full == 1 ? text("1 book mentions this", "1 本書提到") : text("\(full) books mention this", "\(full) 本書提到")
-    return partial == 0 ? found : found + text(", \(partial) more with all but one word", "，另有 \(partial) 本只缺一個字詞")
+    return partial == 0 ? found : found + text(", \(partial) more with most of the words", "，另有 \(partial) 本提到大部分字詞")
   }
 
   @ViewBuilder private var bookList: some View {
@@ -216,7 +216,7 @@ struct CheckSourceScreen: View {
 
   @ViewBuilder private func missingWordNote(_ hit: Hit) -> some View {
     if !hit.missingWord.isEmpty {
-      Text(text("Without “\(hit.missingWord)”", "沒有「\(hit.missingWord)」")).font(.callout).foregroundStyle(.secondary)
+      Text(text("Missing “\(hit.missingWord)”", "缺少「\(hit.missingWord)」")).font(.callout).foregroundStyle(.secondary)
     }
   }
 }

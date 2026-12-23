@@ -204,15 +204,24 @@ func run() async throws {
 
   model.sourceSearch = SourceSearch()
   model.sourceSearch.hasSearched = true
-  model.sourceSearch.partialMatchBooks = 1
+  model.sourceSearch.partialMatchBooks = 2
   model.sourceSearch.books = [
     sampleHit(
       "Coastal Landforms: An Invented Reader", page: 118,
       text: "Where the delta front meets open water, fine silt settles in layers that record each flood season.",
-      matchingPages: 4, missingWord: "sediment")
+      matchingPages: 4, missingWord: "sediment"),
+    sampleHit(
+      "A Fictional Study of River Deltas", page: 87,
+      text: "By late summer the older sediment at the front of the shelf sinks under its own weight.",
+      matchingPages: 1, missingWord: "delta"),
   ]
   try window("12-check-source-partial", section: .checkSource)
   try window("12-check-source-partial-zh", chinese: true, section: .checkSource)
+  model.sourceSearch.matchingBooks = 1
+  model.sourceSearch.partialMatchBooks = 1
+  model.sourceSearch.books = [deltas, model.sourceSearch.books[0]]
+  try window("12-check-source-some-partial", section: .checkSource)
+  try window("12-check-source-some-partial-zh", chinese: true, section: .checkSource)
   model.sourceSearch = SourceSearch()
   model.sourceSearch.hasSearched = true
   model.sourceSearch.openedBook = sampleHit("Delta Front Sediment: A Bibliography", page: 1, text: "", author: "Lena Fictor")
