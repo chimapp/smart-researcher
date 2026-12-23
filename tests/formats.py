@@ -1,14 +1,13 @@
 """EPUB, Word, RTF, OpenDocument and text files with synthetic content, plus unreadable and hostile books."""
 from pathlib import Path
 import hashlib
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hardening import ROOT, Lab  # noqa: E402
+from hardening import ROOT, Lab, read_index  # noqa: E402
 
 CONTAINER = """<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -16,7 +15,7 @@ CONTAINER = """<?xml version="1.0"?>
 </container>"""
 
 
-def write_epub(path, chapters, title="Wetland Studies", author="A. Fictional", encryption=None):
+def write_epub(path, chapters, title="Wetland Studies", author="A. Fictional", encryption=None, more_metadata=""):
     """chapters is a list of (heading, paragraphs). encryption is the Algorithm of an encrypted resource."""
     manifest = "".join(
         f'<item id="c{number}" href="text/c{number}.xhtml" media-type="application/xhtml+xml"/>'
@@ -24,7 +23,7 @@ def write_epub(path, chapters, title="Wetland Studies", author="A. Fictional", e
     spine = "".join(f'<itemref idref="c{number}"/>' for number in range(len(chapters)))
     package = (f'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
                f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title>'
-               f'<dc:creator>{author}</dc:creator></metadata><manifest>{manifest}</manifest>'
+               f'<dc:creator>{author}</dc:creator>{more_metadata}</metadata><manifest>{manifest}</manifest>'
                f'<spine>{spine}</spine></package>')
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip")
@@ -54,7 +53,7 @@ def convert(text, target: Path):
 
 
 def warnings_by_name(lab):
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         return {Path(path).name: warning for path, warning in db.execute("select path, warning from documents")}
 
 
@@ -109,7 +108,8 @@ def main():
             ("loess", "Steppe.txt", "txt"), ("lichen", "Fonts only.epub", "epub"),
         ]:
             match = lab.search(term)["matches"][0]
-            assert match["filename"] == filename and match["format"] == expected_format, match
+            assert match["filename"] == filename, match
+            assert lab.invoke("read_passage", source_id=match["source_id"], page=match["section"])["format"] == expected_format
             assert "pdf_page" not in match and match["section"] == 1, match
 
         herons = lab.search("herons")["matches"][0]
@@ -125,7 +125,7 @@ def main():
         assert "Deltas flood each spring & recede" in lab.invoke(
             "read_passage", source_id=deltas["source_id"], page=1)["text"]
 
-        check = lab.invoke("verify_quote", source_id=herons["source_id"], text="Herons nest where the sedge")
+        check = lab.check_quote(source_id=herons["source_id"], text="Herons nest where the sedge")
         assert check["match"] == "exact" and check["sections"] == [herons["section"]], check
         assert "pdf_pages" not in check and "verbatim_text" in check["occurrences"][0], check
         assert not lab.search("dunes")["matches"], "copy-protected text must not be indexed"

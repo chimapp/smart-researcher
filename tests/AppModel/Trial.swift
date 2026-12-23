@@ -11,6 +11,64 @@ struct AppTrial {
     throw LibraryError(.unexpected, "Timed out waiting for the app at line \(line)")
   }
 
+  /// 45 books, one of them with 41 matching sections, browsed 20 at a time.
+  @MainActor static func checkNumberedLists(_ model: LibraryModel, folder: URL) async throws {
+    func shortcuts(_ current: Int, of count: Int) -> [Int?] {
+      ListSteps(itemCount: count * ListSteps.itemsPerStep, current: current).shortcuts
+    }
+    precondition(shortcuts(2, of: 3) == [1, 2, 3])
+    precondition(shortcuts(1, of: 9) == [1, 2, 3, 4, 5, nil, 9])
+    precondition(shortcuts(5, of: 9) == [1, nil, 4, 5, 6, nil, 9])
+    precondition(shortcuts(8, of: 9) == [1, nil, 5, 6, 7, 8, 9])
+    precondition(ListSteps(itemCount: 41, current: 3).shownItems == 41...41 && ListSteps(itemCount: 0).count == 0)
+
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for number in 1...44 {
+      try "An invented heron stands in marsh \(number).".write(
+        to: folder.appendingPathComponent("Marsh \(number).txt"), atomically: true, encoding: .utf8)
+    }
+    let longSections = (1...41).map { "Heron \($0). " + String(repeating: "Invented reeds sway. ", count: 130) }
+    try longSections.joined(separator: "\n").write(
+      to: folder.appendingPathComponent("Long.txt"), atomically: true, encoding: .utf8)
+    model.chooseFolder(folder)
+    try await waitUntil { !model.isBusy }
+    model.find("heron", page: 1)
+    try await waitUntil { model.sourceSearch.hasSearched && !model.sourceSearch.isSearching }
+    func showBooks(_ step: Int) async throws -> [String] {
+      model.showBooks(step: step)
+      try await waitUntil { !model.sourceSearch.isChangingList }
+      precondition(model.sourceSearch.bookSteps.current == step)
+      return model.sourceSearch.books.map(\.sourceID)
+    }
+    let first = model.sourceSearch.books.map(\.sourceID)
+    let last = try await showBooks(3), second = try await showBooks(2)
+    precondition(first.count == 20 && second.count == 20 && last.count == 5 && Set(first + second + last).count == 45)
+    let firstAgain = try await showBooks(1)
+    precondition(firstAgain == first, "going back shows the same books")
+    _ = try await showBooks(3)
+    model.sortBooks(by: .mostPages)
+    try await waitUntil { !model.sourceSearch.isChangingList }
+    precondition(model.sourceSearch.bookSteps.current == 1 && model.sourceSearch.books[0].filename == "Long.txt")
+    _ = try await showBooks(2)
+    let listed = model.sourceSearch.books.map(\.sourceID)
+    model.sortBooks(by: .mostPages)
+    try await waitUntil { !model.sourceSearch.isChangingList }
+    model.openBook(model.sourceSearch.books[0])
+    try await waitUntil { model.sourceSearch.openedBook != nil && !model.sourceSearch.isChangingList }
+    precondition(model.sourceSearch.pages.map(\.page) == Array(1...20) && model.sourceSearch.pageSteps.count == 3)
+    model.showPages(step: 3)
+    try await waitUntil { !model.sourceSearch.isChangingList }
+    precondition(model.sourceSearch.pages.map(\.page) == [41])
+    model.closeBook()
+    _ = try await showBooks(2)
+    model.openBook(model.sourceSearch.books[3])
+    try await waitUntil { model.sourceSearch.openedBook != nil && !model.sourceSearch.isChangingList }
+    model.closeBook()
+    precondition(
+      model.sourceSearch.bookSteps.current == 2 && model.sourceSearch.books.map(\.sourceID) == listed,
+      "closing a book returns to the same place in the list")
+  }
+
   @MainActor static func main() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard environment["SR_TEST_HOME"] != nil, let readerPath = environment["SR_TEST_READER"] else {
@@ -18,7 +76,8 @@ struct AppTrial {
     }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
     let reader = URL(fileURLWithPath: readerPath)
-    let library = LibraryModel(reader: reader)
+    // Several models share this index, so none may start a check by itself.
+    let library = LibraryModel(reader: reader, refreshesAutomatically: false)
     try await waitUntil { !library.isBusy }
     precondition(!library.hasFolder && library.indexBytes > 0)
     library.chooseFolder(folder)
@@ -31,12 +90,53 @@ struct AppTrial {
     precondition(
       library.searchableFiles == 3 && library.problem == nil, library.problem?.errorDescription ?? "")
     library.find("soil", page: 1)
-    try await waitUntil { library.hasSearched }
-    var citation = library.hits[0]
+    try await waitUntil { library.sourceSearch.hasSearched && !library.sourceSearch.isSearching }
+    var citation = library.sourceSearch.pages[0]
+    precondition(
+      library.sourceSearch.openedBook?.sourceID == citation.sourceID && !library.sourceSearch.canReturnToBooks,
+      "a single matching book opens straight away")
+    library.find("shepherd", page: 1)
+    try await waitUntil { library.sourceSearch.hasSearched && !library.sourceSearch.isSearching }
+    precondition(
+      library.sourceSearch.matchingBooks == 2 && library.sourceSearch.books.count == 2 && library.sourceSearch.pages.isEmpty,
+      "books are listed before their pages")
+    let secondBook = library.sourceSearch.books[1]
+    library.openBook(secondBook)
+    try await waitUntil { library.sourceSearch.openedBook != nil }
+    precondition(
+      library.sourceSearch.matchingPages == 1 && library.sourceSearch.pages.map(\.id) == [secondBook.id]
+        && library.sourceSearch.canReturnToBooks)
+    library.closeBook()
+    precondition(library.sourceSearch.openedBook == nil && library.sourceSearch.books.count == 2, "the list is still there")
+    library.sortBooks(by: .mostPages)
+    precondition(
+      !library.sourceSearch.isSearching && library.sourceSearch.books.count == 2, "sorting keeps the list and is no new search")
+    try await waitUntil { library.sourceSearch.bookOrder == .mostPages && !library.sourceSearch.isChangingList }
+    precondition(library.sourceSearch.books.count == 2 && library.sourceSearch.bookSteps.count == 1)
+    library.find("royal staff", page: 1)
+    precondition(
+      library.sourceSearch.isSearching && library.sourceSearch.books.count == 2, "earlier results stay while searching")
+    library.sortBooks(by: .bestMatch)
+    try await waitUntil { !library.sourceSearch.isSearching }
+    precondition(
+      library.sourceSearch.openedBook != nil && !library.sourceSearch.foundNothing,
+      "sorting earlier results does not cancel a new search")
+    func boldWords(_ passage: String, _ words: [String]) -> [String] {
+      let marked = highlighted(passage, words: words)
+      return marked.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
+        .map { String(marked[$0.range].characters) }
+    }
+    precondition(boldWords("Two conditions, one Soil.", ["condition", "soil"]) == ["conditions", "Soil"])
+    precondition(boldWords("虛構的三角洲研究", ["三角洲"]) == ["三角洲"])
+    precondition(boldWords("Costs (net) rose.", ["(net", "a+"]).count <= 1, "symbols in a search are plain text")
+    let longPassage = String(repeating: "early words ", count: 40) + "famine " + String(repeating: "later words ", count: 40)
+    let cut = shortened(longPassage, toBytes: 210, around: ["famine"])
+    precondition(cut.contains("famine") && cut.utf8.count <= 210, "the searched word stays in a short passage")
+    precondition(cut.split(separator: " ").allSatisfy { ["…", "early", "later", "words", "famine"].contains($0) }, cut)
     library.showPreview(citation)
     precondition(library.preview?.document?.pageCount == 2)
 
-    let relaunched = LibraryModel(reader: reader)
+    let relaunched = LibraryModel(reader: reader, refreshesAutomatically: false)
     precondition(relaunched.activity == .checkingIndex, "the startup check does not block the window")
     try await waitUntil { !relaunched.isBusy }
     precondition(relaunched.progress.needsReading == 0, "unchanged PDFs need no reading")
@@ -99,8 +199,8 @@ struct AppTrial {
         && relaunched.fileWarnings.contains { $0.message == noTextWarning }, "a picture-only page is reported as such")
     try FileManager.default.removeItem(at: folder.appendingPathComponent("Picture.pdf"))
     relaunched.find("soil", page: 1)
-    try await waitUntil { relaunched.hasSearched }
-    precondition(relaunched.hits[0].sourceID == citation.sourceID, "choosing the same folder again keeps what was read")
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
+    precondition(relaunched.sourceSearch.pages[0].sourceID == citation.sourceID, "choosing the same folder again keeps what was read")
     relaunched.longWorkThreshold = 0
     relaunched.requestSubjectPack(biblePack.id, on: true)
     precondition(
@@ -111,9 +211,9 @@ struct AppTrial {
     precondition(relaunched.switchedOnPacks == [biblePack.id] && relaunched.activity == nil, "the switch moves in place")
     try await waitUntil { !relaunched.isBusy }
     relaunched.find("Psalm 23", page: 1)
-    try await waitUntil { relaunched.hasSearched }
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
     precondition(
-      relaunched.hits.count == 2 && relaunched.hits.allSatisfy { !$0.citedReferences.isEmpty },
+      relaunched.sourceSearch.books.count == 2 && relaunched.sourceSearch.books.allSatisfy { !$0.citedReferences.isEmpty },
       "Check a Source finds pages by Bible reference")
     relaunched.requestSubjectPack(biblePack.id, on: false)
     try await waitUntil { !relaunched.isBusy }
@@ -127,9 +227,10 @@ struct AppTrial {
     relaunched.find("", page: 1)
     try await waitUntil { relaunched.problem != nil }
     precondition(relaunched.problem?.code == .invalidSearch, "errors carry a stable code")
+    precondition(!relaunched.sourceSearch.isSearching, "a failed search stops the progress sign")
     relaunched.find(citation.sourceID, page: 2)
-    try await waitUntil { relaunched.hasSearched }
-    precondition(relaunched.hits.first?.text.contains("soil") == true)
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
+    precondition(relaunched.sourceSearch.pages.first?.text.contains("soil") == true)
 
     let (_, original) = try relaunched.originalFile(for: citation)
     precondition(original.path.hasPrefix(folder.resolvingSymlinksInPath().path + "/"))
@@ -146,11 +247,14 @@ struct AppTrial {
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stuckReader.path)
     let waitingPDF = folder.appendingPathComponent("Waiting.pdf")
     let addedPDF = folder.appendingPathComponent("Added while paused.pdf")
-    let waitingPage = CGContext(waitingPDF as CFURL, mediaBox: &pageBox, nil)!
-    waitingPage.beginPDFPage(nil)
-    waitingPage.fill(CGRect(x: 50, y: 50, width: 200, height: 300))
-    waitingPage.endPDFPage()
-    waitingPage.closePDF()
+    func writeWaitingPDF() {
+      let waitingPage = CGContext(waitingPDF as CFURL, mediaBox: &pageBox, nil)!
+      waitingPage.beginPDFPage(nil)
+      waitingPage.fill(CGRect(x: 50, y: 50, width: 200, height: 300))
+      waitingPage.endPDFPage()
+      waitingPage.closePDF()
+    }
+    writeWaitingPDF()
     let pausing = LibraryModel(reader: stuckReader, refreshesAutomatically: false)
     try await waitUntil { pausing.progress.isRecognizing || (!pausing.isBusy && pausing.hasFolder) }
     if !pausing.isScanning { pausing.scan(trigger: .reading) }
@@ -315,9 +419,10 @@ struct AppTrial {
     precondition(counting.scanStatus == "ready" && !counting.isPaused)
     // Removing the folder emptied the index, so every file has a new source ID.
     relaunched.find("soil", page: 1)
-    try await waitUntil { relaunched.hasSearched }
-    citation = relaunched.hits[0]
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
+    citation = relaunched.sourceSearch.pages[0]
 
+    let searchableBefore = relaunched.searchableFiles
     let restrictedPDF = folder.appendingPathComponent("Restricted.pdf")
     let restrictions = [kCGPDFContextOwnerPassword: "fictional-owner", kCGPDFContextAllowsCopying: false] as CFDictionary
     let restricted = CGContext(restrictedPDF as CFURL, mediaBox: &pageBox, restrictions)!
@@ -329,21 +434,26 @@ struct AppTrial {
     restricted.closePDF()
     relaunched.scan(trigger: .check)
     try await waitUntil { !relaunched.isBusy }
-    let searchableBefore = relaunched.searchableFiles
-    precondition(relaunched.copyRestrictedFileCount == 1, "a copy-restricted PDF is offered, not read")
-    relaunched.scan(trigger: .check)
-    relaunched.switchCopyRestrictedReading(on: true)
-    try await waitUntil { !relaunched.isBusy }
     precondition(
-      relaunched.readsCopyRestricted && relaunched.copyRestrictedFileCount == 0 && !relaunched.isPaused
-        && relaunched.searchableFiles == searchableBefore + 1, "confirming during a check reads it and carries on")
-    relaunched.switchCopyRestrictedReading(on: false)
-    try await waitUntil { !relaunched.isBusy }
-    precondition(
-      !relaunched.readsCopyRestricted && relaunched.copyRestrictedFileCount == 1
-        && relaunched.searchableFiles == searchableBefore, "switching off forgets it")
-    try FileManager.default.removeItem(at: restrictedPDF)
+      relaunched.copyRestrictedPaths == ["Restricted.pdf"] && relaunched.searchableFiles == searchableBefore + 1
+        && relaunched.fileWarnings.isEmpty, "a PDF marked no copying is read without asking, and listed")
 
+    // Files found by themselves count at once, and nothing says "Done" while their pages are still being read.
+    writeWaitingPDF()
+    try FileManager.default.copyItem(at: otherPDF, to: addedPDF)
+    let arriving = LibraryModel(reader: stuckReader, refreshesAutomatically: false)
+    try await waitUntil { arriving.progress.isRecognizing }
+    let pagesStarted = Date()
+    while Date().timeIntervalSince(pagesStarted) < 1 {
+      precondition(arriving.checkOutcome == nil, "nothing is reported as done while pages are still being read")
+      try await Task.sleep(nanoseconds: 2_000_000)
+    }
+    precondition(arriving.searchableFiles == searchableBefore + 2, "files read so far are searchable during the page reading")
+    arriving.pauseScan()
+    try await waitUntil { !arriving.isBusy }
+    for file in [waitingPDF, addedPDF, restrictedPDF] { try FileManager.default.removeItem(at: file) }
+
+    try await checkNumberedLists(relaunched, folder: folder.deletingLastPathComponent().appendingPathComponent("Many files"))
     relaunched.chooseFolder(nil)
     try await waitUntil { !relaunched.isBusy }
     precondition(!relaunched.hasFolder)
@@ -363,6 +473,6 @@ struct AppTrial {
     precondition(removed && !FileManager.default.fileExists(atPath: Storage.folder.path), "uninstall removes app data")
     let pdfsAfter = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
     precondition(pdfsAfter == pdfsBefore, "uninstall leaves the PDFs untouched")
-    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, checks for new files during page reading, changes and removes the folder during a pause, switches reference search and copy-restricted reading, codes errors, forgets, tests the connector and uninstalls")
+    print("PASS: desktop model selects, indexes, previews, reopens, checks, asks before long reads, pauses at once and stays paused during a check, checks for new files during page reading, changes and removes the folder during a pause, switches reference search, reads PDFs marked no copying, codes errors, forgets, tests the connector and uninstalls")
   }
 }

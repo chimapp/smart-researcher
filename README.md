@@ -23,6 +23,7 @@ Screens use fictional books. Every screen is also available in Traditional Chine
 ## What it does
 
 - **Searches your academic folder**: PDF, EPUB, Word, RTF, OpenDocument and text files, including Chinese, Greek and Hebrew text.
+- **Lists every book that mentions your topic**, with the best passages first, in ChatGPT or in the app.
 - **Cites to the page**: answers name the file, the physical PDF page or the chapter and section.
 - **Checks quotes word for word** against the original and says exactly what differs.
 - **Finds references** such as DOIs and ISBNs. Optional subject packs add more; the Bible pack finds verses however they are written.
@@ -59,8 +60,8 @@ Passages ChatGPT reads are sent to ChatGPT and can stay in your chat history, so
 <details>
 <summary>Details</summary>
 
-- **Search.** Keyword ranking with exact phrases in double quotes, folder and author filters, and up to six results with a flag when more exist. Chinese and Japanese match character by character; Greek, Hebrew and other scripts match with or without accents and vowel points. No semantic search. Greek and Hebrew scans are not recognized.
-- **Formats.** PDFs are read by physical page. EPUB, Word (.docx, .doc), RTF, OpenDocument and plain text are cut into sections of about 3,000 characters at paragraph breaks; EPUB sections carry their chapter heading. Copy-protected EPUBs, Kindle books, Google Docs links, Pages documents, password-protected and damaged files are listed with a reason and not read. PDFs that open normally but whose publisher forbids copying are read only after you confirm that your use is allowed; you can switch this off again, which removes their text from the index. Each document is limited to 1 GiB, 5,000 pages or sections, 24 MiB of text and 60 seconds.
+- **Search.** Keyword ranking with exact phrases in double quotes, folder and author filters, and up to six results with a flag when more exist. Chinese and Japanese match character by character; Greek, Hebrew and other scripts match with or without accents and vowel points. Common English words such as “and” are not required outside quotes, and reference lists and indexes rank below pages that discuss the subject. No semantic search. Greek and Hebrew scans are not recognized.
+- **Formats.** PDFs are read by physical page. EPUB, Word (.docx, .doc), RTF, OpenDocument and plain text are cut into sections of about 3,000 characters at paragraph breaks; EPUB sections carry their chapter heading. Copy-protected EPUBs, Kindle books, Google Docs links, Pages documents, password-protected and damaged files are listed with a reason and not read. PDFs that open normally but are marked “no copying” by their publisher are read too, and the Library tab lists them. Each document is limited to 1 GiB, 5,000 pages or sections, 24 MiB of text and 60 seconds.
 - **Quotes.** Checking reports an exact match, or a normalized match naming each ignored difference (typography, line-break hyphens, case, diacritics), with the verbatim text.
 - **Folder.** The app rescans about every minute and on demand, except while reading is paused. Moved or identical files keep their source ID and are not read again. Hidden files, symlinks and package contents are skipped; online-only files are listed so you can download them first. Indexing pauses while less than 1 GB of disk space is free.
 - **Access.** The helper opens the index read-only, never accepts a file path from ChatGPT and records only the time of successful lookups. Any enabled MCP client can read text from every indexed file. To disconnect, delete `smart_researcher` in ChatGPT, then choose **Remove…** on the Library tab; this empties the index but cannot erase ChatGPT conversations.

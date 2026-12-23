@@ -85,12 +85,9 @@ final class IndexLock {
 /// Comma-separated optional subject packs that are switched on.
 let switchedOnPacksKey = "subject_packs"
 
-/// "1" once the researcher confirmed reading PDFs that open normally but forbid copying.
-let readsCopyRestrictedKey = "reads_copy_restricted"
-
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 11
+  static let schemaVersion = 15
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -113,6 +110,10 @@ final class Store {
     }
     connection = opened
     sqlite3_busy_timeout(connection, 3000)
+    addTextFunction("folded_for_matching", foldedForMatching)
+    addTextFunction("rejoined_words", rejoinedWords)
+    addTextFunction("useful_character_count") { String(usefulCharacterCount($0)) }
+    addTextFunction("is_reference_list_or_index") { isReferenceListOrIndex($0) ? "1" : "0" }
     let version = Int(try run("PRAGMA user_version").first?.first ?? "") ?? 0
     let tableCount = try run("SELECT count(*) FROM sqlite_master").first?.first ?? "0"
     hasOutdatedSchema = version != Store.schemaVersion && tableCount != "0"
@@ -122,18 +123,43 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && (6...10).contains(version) {
+      if hasOutdatedSchema && (6...14).contains(version) {
         if version == 6 { try addPageRecognition() }
         if version <= 7 { try queueMisreadLetterPairs() }
-        if version <= 8 { try addWordFormsAndRunningHeads() }
+        if version <= 8 { try addRunningHeads() }
         if version <= 9 { try rereadLargeFiles() }
-        try separateCopyRestrictedPDFs()
+        if version <= 10 { try separateCopyRestrictedPDFs() }
+        if version <= 11 { try rereadCopyRestrictedPDFs() }
+        if version <= 12 { try rebuildTextSearch() }
+        if version <= 13 { try addPublicationDetails() }
+        try markReferenceLists()
+        hasOutdatedSchema = false
+        // Gives back the space of an older search table; without room to do so, new files use that space.
+        if version <= 12 {
+          _ = try? run("VACUUM")
+          _ = try? run("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
       }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
     }
   }
   deinit { sqlite3_close(connection) }
+
+  /// Lets SQL call a text function, so filters and upgrades use the same rules as the rest of the app.
+  private func addTextFunction(_ name: String, _ function: @escaping (String) -> String) {
+    final class TextFunction {
+      let call: (String) -> String
+      init(_ call: @escaping (String) -> String) { self.call = call }
+    }
+    sqlite3_create_function_v2(
+      connection, name, 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, Unmanaged.passRetained(TextFunction(function)).toOpaque(),
+      { context, _, arguments in
+        let function = Unmanaged<TextFunction>.fromOpaque(sqlite3_user_data(context)!).takeUnretainedValue()
+        let text = sqlite3_value_text(arguments![0]).map { String(cString: $0) } ?? ""
+        sqlite3_result_text(context, function.call(text), -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+      }, nil, nil, { Unmanaged<TextFunction>.fromOpaque($0!).release() })
+  }
 
   private func createSchema() throws {
     try run("CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -144,13 +170,15 @@ final class Store {
           title TEXT NOT NULL, page_count INTEGER NOT NULL, warning TEXT NOT NULL,
           sha256 TEXT NOT NULL, title_keywords TEXT NOT NULL, author TEXT NOT NULL,
           attribution TEXT NOT NULL, running_heads TEXT NOT NULL DEFAULT '',
-          copying_restricted INTEGER NOT NULL DEFAULT 0)
+          copying_restricted INTEGER NOT NULL DEFAULT 0, publisher TEXT NOT NULL DEFAULT '',
+          published_year TEXT NOT NULL DEFAULT '', first_published_year TEXT NOT NULL DEFAULT '')
       """)
     try run("CREATE INDEX IF NOT EXISTS documents_by_sha256 ON documents(sha256)")
     try run(
       """
       CREATE TABLE IF NOT EXISTS page_texts(
-          id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, use_count INTEGER NOT NULL)
+          id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, use_count INTEGER NOT NULL,
+          is_reference_list INTEGER NOT NULL DEFAULT 0)
       """)
     try run(
       """
@@ -222,12 +250,10 @@ final class Store {
     }
   }
 
-  /// Version 8 matched exact word forms only and ranked running heads like any other text.
-  private func addWordFormsAndRunningHeads() throws {
+  /// Version 8 ranked running heads like any other text.
+  private func addRunningHeads() throws {
     try transaction {
       try run("ALTER TABLE documents ADD COLUMN running_heads TEXT NOT NULL DEFAULT ''")
-      try createStemSearch()
-      try run("INSERT INTO stem_search(rowid,body,title_keywords) SELECT rowid,body,title_keywords FROM text_search")
       for pdf in try run("SELECT source_id FROM documents WHERE lower(path) LIKE '%.pdf'") {
         try updateRunningHeads(of: pdf[0])
       }
@@ -253,17 +279,99 @@ final class Store {
       try run("ALTER TABLE documents ADD COLUMN copying_restricted INTEGER NOT NULL DEFAULT 0")
       try run(
         "UPDATE documents SET file_identity='', sha256='' WHERE warning=? AND lower(path) LIKE '%.pdf'", [lockedWarning])
-      try run("PRAGMA user_version=\(Store.schemaVersion)")
+      try run("PRAGMA user_version=11")
     }
-    hasOutdatedSchema = false
   }
 
-  /// Rows share ids with page_texts. Folded columns are empty unless the text needs folding.
+  /// Version 11 read PDFs marked "no copying" only after the researcher switched that on.
+  private func rereadCopyRestrictedPDFs() throws {
+    try transaction {
+      try run(
+        "UPDATE documents SET file_identity='', sha256='', warning='' WHERE warning='Copying restricted by publisher'")
+      try run("DELETE FROM state WHERE key='reads_copy_restricted'")
+    }
+  }
+
+  /// Version 12 missed words split at a line end, and up to version 11 other word forms had no score.
+  private func rebuildTextSearch() throws {
+    try transaction {
+      try run("ALTER TABLE text_search RENAME TO older_text_search")
+      try createTextSearch()
+      try run(
+        """
+        INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title,rejoined)
+        SELECT rowid,body,title_keywords,folded_body,folded_title,rejoined_words(body) FROM older_text_search
+        """)
+      try run("DROP TABLE older_text_search")
+      try run("DROP TABLE IF EXISTS stem_search")
+      try createStemSearch()
+      try run("INSERT INTO stem_search(rowid,body,title_keywords) \(stemmedText) FROM text_search")
+      try rereadPagesWithoutText()
+      try run("PRAGMA user_version=13")
+    }
+  }
+
+  /// Version 13 showed only the author, just as the file's own properties spelled it.
+  private func addPublicationDetails() throws {
+    try transaction {
+      for column in ["publisher", "published_year", "first_published_year"] {
+        try run("ALTER TABLE documents ADD COLUMN \(column) TEXT NOT NULL DEFAULT ''")
+      }
+      for document in try run("SELECT source_id FROM documents WHERE page_count>0") {
+        try updatePublicationDetails(of: document[0])
+      }
+      try run("PRAGMA user_version=14")
+    }
+  }
+
+  /// Version 14 ranked reference lists and book indexes like any other page.
+  private func markReferenceLists() throws {
+    try transaction {
+      try run("ALTER TABLE page_texts ADD COLUMN is_reference_list INTEGER NOT NULL DEFAULT 0")
+      try run(
+        """
+        UPDATE page_texts SET is_reference_list=1 WHERE id IN (
+          SELECT rowid FROM text_search WHERE is_reference_list_or_index(body)='1')
+        """)
+      try run("PRAGMA user_version=\(Store.schemaVersion)")
+    }
+  }
+
+  /// Caller holds a transaction. Version 12 and older took a page for empty when macOS failed to read its image,
+  /// so PDF pages without text, or with too little for a page, wait to be read once more.
+  private func rereadPagesWithoutText() throws {
+    // The length check only spares the slower count for ordinary pages.
+    try run(
+      """
+      INSERT OR IGNORE INTO pages_to_recognize
+      SELECT p.source_id, p.page, p.page_label FROM document_pages p
+      JOIN documents d ON d.source_id=p.source_id JOIN text_search t ON t.rowid=p.text_id
+      WHERE lower(d.path) LIKE '%.pdf' AND d.sha256!='' AND p.recognized=0 AND length(t.body)<1000
+        AND CAST(useful_character_count(t.body) AS INTEGER)<\(minimumPageCharacters)
+      """)
+    try run(
+      """
+      WITH RECURSIVE numbers(page) AS (
+        SELECT 1 UNION ALL SELECT page+1 FROM numbers WHERE page<(SELECT max(page_count) FROM documents))
+      INSERT OR IGNORE INTO pages_to_recognize
+      SELECT d.source_id, n.page, '' FROM documents d JOIN numbers n ON n.page<=d.page_count
+      WHERE lower(d.path) LIKE '%.pdf' AND d.sha256!='' AND NOT EXISTS(
+        SELECT 1 FROM document_pages p WHERE p.source_id=d.source_id AND p.page=n.page)
+      """)
+    try run(
+      """
+      UPDATE documents SET warning=? WHERE warning IN ('',?)
+        AND source_id IN (SELECT source_id FROM pages_to_recognize)
+      """, [awaitingRecognitionWarning, noTextWarning])
+  }
+
+  /// Rows share ids with page_texts. Folded columns are empty unless the text needs folding, and `rejoined`
+  /// is empty unless a line end or a joined letter hides a word.
   private func createTextSearch() throws {
     try run(
       """
       CREATE VIRTUAL TABLE IF NOT EXISTS text_search USING fts5(
-          body, title_keywords, folded_body, folded_title,
+          body, title_keywords, folded_body, folded_title, rejoined,
           tokenize='unicode61 remove_diacritics 2')
       """)
   }
@@ -274,16 +382,20 @@ final class Store {
     try run(
       """
       CREATE VIRTUAL TABLE IF NOT EXISTS stem_search USING fts5(
-          body, title_keywords, content='', detail='column',
+          body, title_keywords, content='',
           tokenize='porter unicode61 remove_diacritics 2')
       """)
   }
 
-  /// Caller holds a transaction.
-  func addStems(ofText textID: String, body: String, titleKeywords: String) throws {
+  private var stemmedText: String { "SELECT rowid,body||' '||coalesce(rejoined,''),title_keywords" }
+
+  /// Caller holds a transaction. Call after the text is in text_search.
+  func addStems(ofText textID: String) throws {
     try run(
-      "INSERT INTO stem_search(rowid,body,title_keywords) VALUES(CAST(? AS INTEGER),?,?)",
-      [textID, body, titleKeywords])
+      """
+      INSERT INTO stem_search(rowid,body,title_keywords) \(stemmedText)
+      FROM text_search WHERE rowid=CAST(? AS INTEGER)
+      """, [textID])
   }
 
   /// Caller holds a transaction. Call before the text leaves text_search.
@@ -291,7 +403,7 @@ final class Store {
     try run(
       """
       INSERT INTO stem_search(stem_search,rowid,body,title_keywords)
-      SELECT 'delete',rowid,body,title_keywords FROM text_search WHERE rowid=CAST(? AS INTEGER)
+      SELECT 'delete',* FROM (\(stemmedText) FROM text_search WHERE rowid=CAST(? AS INTEGER))
       """, [textID])
   }
 
@@ -331,13 +443,11 @@ final class Store {
     return try withExtendedLifetime(lock) {
       let previous = try? Store(writable: true)
       let switchedOnPacks = previous?.switchedOnPacksToKeep() ?? ""
-      let readsCopyRestricted = (try? previous?.readsCopyRestricted()) ?? false
       for suffix in ["", "-wal", "-shm"] {
         try? FileManager.default.removeItem(atPath: Storage.indexFile.path + suffix)
       }
       let store = try Store(writable: true)
       try store.keepSwitchedOnPacks(switchedOnPacks)
-      if readsCopyRestricted { try store.setValue("1", for: readsCopyRestrictedKey) }
       if let saved = SavedFolder.load() {
         let folder = URL(fileURLWithPath: saved.path, isDirectory: true)
         let unchanged = fileIdentity(folder, isDirectory: true) == saved.identity
@@ -458,10 +568,8 @@ final class Store {
       try run("DELETE FROM page_texts")
       try run("DELETE FROM documents")
       let switchedOnPacks = switchedOnPacksToKeep()
-      let readsCopyRestricted = try readsCopyRestricted()
       try run("DELETE FROM state")
       try keepSwitchedOnPacks(switchedOnPacks)
-      if readsCopyRestricted { try setValue("1", for: readsCopyRestrictedKey) }
       if let resolved, let identity {
         try setValue(resolved.path, for: "root")
         try setValue(identity, for: "identity")
@@ -478,25 +586,9 @@ final class Store {
     }
   }
 
-  func readsCopyRestricted() throws -> Bool { try value(for: readsCopyRestrictedKey) == "1" }
-
-  /// The next check reads the affected PDFs. Switching off forgets their text at once.
-  func switchCopyRestrictedReading(on switchingOn: Bool) throws {
-    guard let lock = IndexLock(waitingUpTo: 10) else { throw LibraryError(.indexBusy) }
-    try withExtendedLifetime(lock) {
-      try transaction {
-        try setValue(switchingOn ? "1" : "0", for: readsCopyRestrictedKey)
-        if !switchingOn {
-          for document in try run("SELECT source_id FROM documents WHERE copying_restricted=1") {
-            try removePages(ofDocument: document[0])
-          }
-          try run(
-            "UPDATE documents SET page_count=0, copying_restricted=0, running_heads='', warning=? WHERE copying_restricted=1",
-            [copyingRestrictedWarning])
-        }
-        try run("UPDATE documents SET file_identity='', sha256='' WHERE warning=?", [copyingRestrictedWarning])
-      }
-    }
+  /// Searchable PDFs that open normally but are marked "no copying" by their publisher.
+  func copyRestrictedPaths() throws -> [String] {
+    try run("SELECT path FROM documents WHERE copying_restricted=1 AND page_count>0 ORDER BY path").map { $0[0] }
   }
 
   /// Caller holds a transaction.
@@ -549,8 +641,7 @@ final class Store {
     try run(
       "UPDATE text_search SET title_keywords=?, folded_title=? WHERE rowid=CAST(? AS INTEGER)",
       [combined, foldedIfNeeded(combined), textID])
-    let body = try run("SELECT body FROM text_search WHERE rowid=CAST(? AS INTEGER)", [textID]).first?.first ?? ""
-    try addStems(ofText: textID, body: body, titleKeywords: combined)
+    try addStems(ofText: textID)
   }
 
   func coverage() throws -> JSONObject {
@@ -599,13 +690,9 @@ let unreadableFormatWarnings = [
 
 /// Needs a password or a bookshop's licence; never read.
 let lockedWarning = "Locked or copying restricted"
-/// Opens without a password; read only once the researcher confirms.
-let copyingRestrictedWarning = "Copying restricted by publisher"
 let noTextWarning = "No text found · check scan"
 let awaitingRecognitionWarning = "Scanned pages not read yet"
 let renderCommand = "render"
-/// Last argument of the reader.
-let allowCopyRestrictedOption = "allow-copy-restricted"
 let recognizeCommand = "recognize"
 let maxPageImageSide = 3000
 let maxRecognizedPageCharacters = 20_000
@@ -617,6 +704,10 @@ let minimumPageCharacters = 20
 /// State key: pages read from their image before the current round was paused.
 let pagesReadEarlierKey = "pagesReadEarlier"
 
+/// State key: checks in a row in which no page could be recognized.
+let failedRecognitionRoundsKey = "failedRecognitionRounds"
+let maxFailedRecognitionRounds = 5
+
 func usefulCharacterCount(_ text: String) -> Int {
   text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
 }
@@ -626,7 +717,7 @@ struct RecognizedPage: Codable {
   let text: String
 }
 
-/// Text read from page images by the reader's recognize command.
+/// Text read from page images by the reader's recognize command. Pages that could not be recognized are left out.
 struct Recognition: Codable {
   var pages: [RecognizedPage] = []
   var sha256 = ""
@@ -676,7 +767,7 @@ func verifiedFile(in folder: URL, relativePath: String, expectedIdentity: String
   return file
 }
 
-/// Case- and accent-insensitive form of author, title and filename for the author filter.
+/// Case- and accent-insensitive form of names for the author and folder filters, however the Mac stores accents.
 func foldedForMatching(_ text: String) -> String {
   text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
 }
@@ -689,6 +780,8 @@ extension Extraction {
     pageLabels = try values.decodeIfPresent([String].self, forKey: .pageLabels) ?? []
     embeddedTitle = try values.decodeIfPresent(String.self, forKey: .embeddedTitle) ?? ""
     embeddedAuthor = try values.decodeIfPresent(String.self, forKey: .embeddedAuthor) ?? ""
+    embeddedPublisher = try values.decodeIfPresent(String.self, forKey: .embeddedPublisher) ?? ""
+    embeddedDate = try values.decodeIfPresent(String.self, forKey: .embeddedDate) ?? ""
     warning = try values.decodeIfPresent(String.self, forKey: .warning) ?? ""
     sha256 = try values.decodeIfPresent(String.self, forKey: .sha256) ?? ""
     pagesToRecognize = try values.decodeIfPresent([Int].self, forKey: .pagesToRecognize) ?? []
@@ -701,6 +794,8 @@ struct Extraction: Codable {
   var pageLabels: [String] = []
   var embeddedTitle = ""
   var embeddedAuthor = ""
+  var embeddedPublisher = ""
+  var embeddedDate = ""
   var warning = ""
   var sha256 = ""
   /// Physical page numbers, not the PDF's own labels.

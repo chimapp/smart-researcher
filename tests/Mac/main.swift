@@ -6,12 +6,14 @@ import Foundation
 
 /// Development-only driver. Never bundled with the application.
 func writePDF(
-  _ url: URL, pages: [String], author: String? = nil, forbidsCopying: Bool = false, openPassword: String? = nil
+  _ url: URL, pages: [String], title: String? = nil, author: String? = nil, forbidsCopying: Bool = false,
+  openPassword: String? = nil
 ) throws {
   try FileManager.default.createDirectory(
     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
   var pageBox = CGRect(x: 0, y: 0, width: 600, height: 792)
   var options = [String: Any]()
+  if let title { options[kCGPDFContextTitle as String] = title }
   if let author { options[kCGPDFContextAuthor as String] = author }
   if forbidsCopying || openPassword != nil { options[kCGPDFContextOwnerPassword as String] = "fictional-owner" }
   if forbidsCopying { options[kCGPDFContextAllowsCopying as String] = false }
@@ -134,6 +136,7 @@ do {
   case "write":
     struct PDFSpecification: Decodable {
       let pages: [String]
+      let title: String?
       let author: String?
       let forbidsCopying: Bool?
       let openPassword: String?
@@ -141,7 +144,7 @@ do {
     let specification = try JSONDecoder().decode(
       [String: PDFSpecification].self, from: FileHandle.standardInput.readToEnd() ?? Data())
     for (relativePath, pdf) in specification {
-      try writePDF(folder.appendingPathComponent(relativePath), pages: pdf.pages, author: pdf.author,
+      try writePDF(folder.appendingPathComponent(relativePath), pages: pdf.pages, title: pdf.title, author: pdf.author,
         forbidsCopying: pdf.forbidsCopying ?? false, openPassword: pdf.openPassword)
     }
   case "write-scans":
@@ -165,8 +168,6 @@ do {
   case "repair": _ = try Store.rebuildIndex()
   case "status": print(try store.scanStatus())
   case "bible-on", "bible-off": try store.switchSubjectPack(biblePack.id, on: command == "bible-on")
-  case "copy-restricted-on", "copy-restricted-off":
-    try store.switchCopyRestrictedReading(on: command == "copy-restricted-on")
   default: exit(2)
   }
 } catch {

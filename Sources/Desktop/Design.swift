@@ -24,6 +24,40 @@ struct Card<Content: View>: View {
   }
 }
 
+/// Compact rows in one card, for lists that can be long.
+struct RowList<Item: Identifiable, Row: View>: View {
+  let items: [Item]
+  @ViewBuilder let row: (Item) -> Row
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(Array(items.enumerated()), id: \.element.id) { position, item in
+        if position > 0 { Divider().padding(.leading, 14) }
+        row(item)
+      }
+    }
+    .background(Palette.card)
+    .clipShape(RoundedRectangle(cornerRadius: 12))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)))
+  }
+}
+
+struct RowButtonStyle: ButtonStyle {
+  var verticalPadding: CGFloat = 9
+  @State private var isHovered = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .multilineTextAlignment(.leading)
+      .padding(.horizontal, 14).padding(.vertical, verticalPadding)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.primary.opacity(configuration.isPressed ? 0.09 : isHovered ? 0.04 : 0))
+      .contentShape(Rectangle())
+      .onHover { isHovered = $0 }
+      .modifier(KeyboardFocusRing(cornerRadius: 0, isInside: true))
+  }
+}
+
 struct StepRow<Action: View>: View {
   let number: Int
   let title: String
@@ -56,8 +90,6 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
   switch warning {
   case noTextWarning:
     text("Scanned pages only, no text to search", "只有掃描圖片，沒有可搜尋的文字")
-  case copyingRestrictedWarning:
-    text("Marked “no copying”", "標示為不可複製")
   case lockedWarning:
     text("Protected by the publisher", "受出版商保護")
   case notDownloadedWarning:
@@ -88,12 +120,14 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
 private struct KeyboardFocusRing: ViewModifier {
   @Environment(\.isFocused) private var isFocused
   var cornerRadius: CGFloat
+  /// For rows inside a clipped list, where a ring around the outside would be cut off.
+  var isInside = false
 
   func body(content: Content) -> some View {
     content.overlay(
       RoundedRectangle(cornerRadius: cornerRadius + 3)
         .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
-        .padding(-3)
+        .padding(isInside ? 2 : -3)
         .opacity(isFocused ? 1 : 0))
   }
 }
@@ -125,6 +159,26 @@ struct SecondaryButtonStyle: ButtonStyle {
         Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07), in: RoundedRectangle(cornerRadius: 8))
       .contentShape(RoundedRectangle(cornerRadius: 8))
       .modifier(KeyboardFocusRing(cornerRadius: 8))
+  }
+}
+
+/// Small square buttons for moving through a long list.
+struct StepButtonStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var isEnabled
+  @State private var isHovered = false
+  var isCurrent = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.body.weight(isCurrent ? .semibold : .regular)).monospacedDigit()
+      .foregroundStyle(isCurrent ? Color.white : isEnabled ? .primary : .secondary.opacity(0.5))
+      .padding(.horizontal, 6).frame(minWidth: 30, minHeight: 30)
+      .background(
+        isCurrent ? Palette.accent : Color.primary.opacity(!isEnabled ? 0 : configuration.isPressed ? 0.14 : isHovered ? 0.07 : 0),
+        in: RoundedRectangle(cornerRadius: 7))
+      .contentShape(RoundedRectangle(cornerRadius: 7))
+      .onHover { isHovered = $0 }
+      .modifier(KeyboardFocusRing(cornerRadius: 7))
   }
 }
 
@@ -181,11 +235,13 @@ func readingAmount(_ estimate: ReadingEstimate, _ text: Localizer) -> String {
   }
 }
 
-func outcomePhrase(_ outcome: CheckOutcome, _ text: Localizer) -> String {
+/// Leaves out "Done" while pages are still being read.
+func outcomePhrase(_ outcome: CheckOutcome, isStillReading: Bool, _ text: Localizer) -> String {
   if outcome.foundNothing { return text("No new files found.", "沒有新檔案。") }
   var parts = [String]()
   if outcome.added > 0 { parts.append(text("\(fileCount(outcome.added, text)) added", "新增 \(fileCount(outcome.added, text))")) }
   if outcome.changed > 0 { parts.append(text("\(fileCount(outcome.changed, text)) updated", "更新 \(fileCount(outcome.changed, text))")) }
   if outcome.removed > 0 { parts.append(text("\(fileCount(outcome.removed, text)) removed", "移除 \(fileCount(outcome.removed, text))")) }
-  return text("Done: ", "完成：") + parts.joined(separator: text(", ", "，"))
+  let changes = parts.joined(separator: text(", ", "，"))
+  return isStillReading ? changes : text("Done: ", "完成：") + changes
 }

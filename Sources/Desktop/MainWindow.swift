@@ -18,7 +18,7 @@ struct FolderChoice {
   @Published var confirmingRemoval = false
   @Published var confirmingUninstall = false
   @Published var uninstallNeedsTrash = false
-  @Published var showsAdvancedOptions = false
+  @Published var expandedLibraryParts: Set<LibraryPart> = []
   @Published var folderChoice: FolderChoice?
 
   func chooseFolder(for model: LibraryModel, _ text: Localizer) {
@@ -43,6 +43,8 @@ struct FolderChoice {
 /// Below this, the folder dialog warns that reading may stop for lack of space.
 private let lowFreeSpaceBytes: Int64 = 5_000_000_000
 
+private let topOfWindow = "top"
+
 struct MainWindow: View {
   @ObservedObject var model: LibraryModel
   @Binding var useChinese: Bool
@@ -56,26 +58,31 @@ struct MainWindow: View {
     VStack(spacing: 0) {
       header
       Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          if let problem = model.problem {
-            ProblemBanner(problem: problem, text: text) { model.problem = nil }
+      ScrollViewReader { scrolling in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            if let problem = model.problem {
+              ProblemBanner(problem: problem, text: text) { model.problem = nil }
+            }
+            switch state.section {
+            case .library:
+              LibraryScreen(
+                model: model, text: text, chooseFolder: { state.chooseFolder(for: model, text) },
+                removeFolder: { state.confirmingRemoval = true }, expandedParts: $state.expandedLibraryParts)
+            case .connect:
+              ConnectScreen(model: model, text: text)
+            case .checkSource:
+              CheckSourceScreen(model: model, text: text, query: $state.query, pageNumber: $state.pageNumber) { sourceID in
+                // The list is rebuilt first, so the position exists by the time it is scrolled to.
+                DispatchQueue.main.async { scrolling.scrollTo(sourceID ?? topOfWindow, anchor: sourceID == nil ? .top : .center) }
+              }
+            }
           }
-          switch state.section {
-          case .library:
-            LibraryScreen(
-              model: model, text: text, chooseFolder: { state.chooseFolder(for: model, text) },
-              removeFolder: { state.confirmingRemoval = true }, showsAdvancedOptions: $state.showsAdvancedOptions)
-          case .connect:
-            ConnectScreen(model: model, text: text)
-          case .checkSource:
-            CheckSourceScreen(model: model, text: text, query: $state.query, pageNumber: $state.pageNumber)
-          }
+          .frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
+          .padding(28).id(topOfWindow)
         }
-        .frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
-        .padding(28)
+        .background(Palette.page)
       }
-      .background(Palette.page)
     }
     .tint(Palette.accent)
     .modifier(Confirmations(model: model, state: state, text: text, folderName: folderName))
@@ -204,17 +211,6 @@ private struct Confirmations: ViewModifier {
           text(
             "Finding references in your files takes \(durationPhrase(request.seconds, text)). Your files are not changed.",
             "在檔案中找出處需時\(durationPhrase(request.seconds, text))，檔案不會被改動。"))
-      }
-      .alert(
-        text("Read PDFs marked “no copying”?", "讀取標示為不可複製的 PDF？"), isPresented: $model.confirmingCopyRestricted
-      ) {
-        Button(text("Read", "讀取")) { model.switchCopyRestrictedReading(on: true) }
-        Button(text("Cancel", "取消"), role: .cancel) {}
-      } message: {
-        Text(
-          text(
-            "These PDFs open normally, but the publisher marked them as not for copying. Continue only if your use is allowed, such as for your own research.\n\nChatGPT will be able to read them when you ask. Your files are not changed. You can turn this off in Advanced options.",
-            "這些 PDF 可以正常開啟，但出版商標示為不可複製。請只在你的用途獲准時繼續，例如個人研究。\n\n你提問時，ChatGPT 可以讀取這些檔案。檔案不會被改動。你可以在「進階選項」中關閉。"))
       }
       .alert(text("Uninstall Smart Researcher?", "解除安裝 Smart Researcher？"), isPresented: $state.confirmingUninstall) {
         Button(text("Uninstall", "解除安裝"), role: .destructive) {

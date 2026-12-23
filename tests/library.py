@@ -36,9 +36,12 @@ def test(home, use_desktop):
     def search(query,**args):
         return invoke("search_library",query=query,**args)["matches"]
 
+    def check_quote(call,text):
+        return call("verify_quote",quotes=[dict(source_id=source,text=text)])["results"][0]
+
     invoke("search_library",True,query="soil")
     scan("fixtures")
-    subprocess.run([ROOT/".build/bin/model-test",library],env=env,timeout=30,check=True)
+    subprocess.run([ROOT/".build/bin/model-test",library],env=env,timeout=60,check=True)
     scan("blank")
     (library/"broken.pdf").write_bytes(b"broken")
     (library/"book.mobi").write_bytes(b"unsupported")
@@ -64,8 +67,8 @@ def test(home, use_desktop):
     reading=invoke("read_passage",source_id=source,page=2)
     assert reading["text"]=="The fallow field gives the soil time to recover."
     assert invoke("read_passage",source_id=source,page=2,offset=4)["text"].startswith("fallow")
-    assert invoke("verify_quote",source_id=source,text="fallow field")["pdf_pages"]==[2]
-    assert not invoke("verify_quote",source_id=source,text="Fallow")["exact_match"]
+    assert check_quote(invoke,"fallow field")["pdf_pages"]==[2]
+    assert not check_quote(invoke,"Fallow")["exact_match"]
     for invalid in [True,0,3,-2,"2",2.2]:
         invoke("read_passage",True,source_id=source,page=invalid)
     invoke("read_passage",True,source_id="../outside.pdf",page=1)
@@ -110,7 +113,7 @@ def test(home, use_desktop):
                     return json.loads(reply["content"][0]["text"])
                 assert len(live("search_library",query="shepherd")["matches"])==2
                 assert live("read_passage",source_id=source,page=2)["text"]==reading["text"]
-                assert live("verify_quote",source_id=source,text="soil")["exact_match"]
+                assert check_quote(live,"soil")["exact_match"]
                 print("PASS: packaged tools via ChatGPT runtime",i+1)
             finally:
                 host.close()

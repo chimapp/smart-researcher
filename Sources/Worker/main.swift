@@ -42,17 +42,16 @@ func documentBytes() -> Data? {
   return Data(bytesNoCopy: mapped, count: Int(info.st_size), deallocator: .none)
 }
 
-func extractPDF(_ bytes: Data, allowsCopyRestricted: Bool) -> Extraction {
+func extractPDF(_ bytes: Data) -> Extraction {
   guard var document = PDFDocument(data: bytes) else { return Extraction(warning: "Unreadable PDF") }
   guard !document.isLocked else { return Extraction(warning: lockedWarning) }
-  let isCopyRestricted = !document.allowsCopying
-  guard allowsCopyRestricted || !isCopyRestricted else { return Extraction(warning: copyingRestrictedWarning) }
   guard document.pageCount > 0, document.pageCount <= maxPageCount else {
     return Extraction(warning: "Unsupported page count")
   }
   func metadata(_ attribute: PDFDocumentAttribute) -> String {
     printable(document.documentAttributes?[attribute] as? String ?? "")
   }
+  let isCopyRestricted = !document.allowsCopying
   let title = metadata(.titleAttribute), author = metadata(.authorAttribute)
   let pageCount = document.pageCount
   var pages = [String]()
@@ -121,27 +120,27 @@ func littleEndianBytes(_ value: Int) -> Data {
   withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) }
 }
 
-func recognizeText(in image: CGImage, languages: [String]) -> String {
+/// Throws when macOS cannot recognize text at the moment; a page without text gives an empty string.
+func recognizeText(in image: CGImage, languages: [String]) throws -> String {
   let request = VNRecognizeTextRequest()
   request.recognitionLevel = .accurate
   request.usesLanguageCorrection = true
   request.recognitionLanguages = languages
-  try? VNImageRequestHandler(cgImage: image).perform([request])
+  try VNImageRequestHandler(cgImage: image).perform([request])
   return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
 }
 
 /// The Chinese model also reads English and mixed pages, but pure English reads better with its own model.
-func recognizeText(on image: CGImage) -> String {
-  let mixed = recognizeText(in: image, languages: ["zh-Hant", "zh-Hans", "en-US"])
+func recognizeText(on image: CGImage) throws -> String {
+  let mixed = try recognizeText(in: image, languages: ["zh-Hant", "zh-Hans", "en-US"])
   let hanCount = mixed.unicodeScalars.filter(isHan).count
   guard usefulCharacterCount(mixed) > 0, hanCount * 20 < usefulCharacterCount(mixed) else { return mixed }
-  return recognizeText(in: image, languages: ["en-US"])
+  return (try? recognizeText(in: image, languages: ["en-US"])) ?? mixed
 }
 
 /// Writes the document's SHA-256, then each page as page, width and height (UInt32 little-endian) and its pixels.
-func renderPDFPages(_ bytes: Data, pageNumbers: [Int], allowsCopyRestricted: Bool) -> Bool {
+func renderPDFPages(_ bytes: Data, pageNumbers: [Int]) -> Bool {
   guard let document = PDFDocument(data: bytes), !document.isLocked,
-    allowsCopyRestricted || document.allowsCopying,
     !pageNumbers.isEmpty, pageNumbers.count <= maxPagesPerRecognition,
     pageNumbers.allSatisfy({ (1...min(document.pageCount, maxPageCount)).contains($0) })
   else { return false }
@@ -183,7 +182,7 @@ func recognizeRenderedPages() -> Recognition {
       (1...maxPageCount).contains(values[0]), values[1] <= maxPageImageSide, values[2] <= maxPageImageSide
     else { return Recognition(warning: "Invalid pages") }
     let (pageNumber, width, height) = (values[0], values[1], values[2])
-    var text = ""
+    var text: String? = ""
     if width > 0 && height > 0 {
       guard let pixels = readExactly(width * height) else { return Recognition(warning: "Reader stopped") }
       text = autoreleasepool {
@@ -193,10 +192,12 @@ func recognizeRenderedPages() -> Recognition {
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return "" }
-        return recognizeText(on: image)
+        return try? recognizeText(on: image)
       }
     }
-    recognition.pages.append(RecognizedPage(page: pageNumber, text: String(text.prefix(maxRecognizedPageCharacters))))
+    if let text {
+      recognition.pages.append(RecognizedPage(page: pageNumber, text: String(text.prefix(maxRecognizedPageCharacters))))
+    }
   }
   return recognition
 }
@@ -207,7 +208,7 @@ struct TextPart {
   let paragraphs: [String]
 }
 
-func sectioned(_ parts: [TextPart], title: String = "", author: String = "") -> Extraction {
+func sectioned(_ parts: [TextPart], title: String = "", author: String = "", publisher: String = "", date: String = "") -> Extraction {
   var pages = [String]()
   var labels = [String]()
   var totalTextBytes = 0
@@ -230,7 +231,8 @@ func sectioned(_ parts: [TextPart], title: String = "", author: String = "") -> 
   guard pages.count <= maxPageCount * 4 else { return Extraction(warning: "Text limit exceeded") }
   guard !pages.isEmpty else { return Extraction(warning: "No text found") }
   return Extraction(
-    pages: pages, pageLabels: labels, embeddedTitle: printable(title), embeddedAuthor: printable(author))
+    pages: pages, pageLabels: labels, embeddedTitle: printable(title), embeddedAuthor: printable(author),
+    embeddedPublisher: printable(publisher), embeddedDate: printable(date))
 }
 
 func paragraphs(of text: String) -> [String] {
@@ -474,18 +476,21 @@ func extractEPUB(_ bytes: Data) -> Extraction {
     parts.append(chapterText(String(decoding: chapter, as: UTF8.self)))
   }
   let title = firstMatch("<dc:title\\b[^>]*>(.*?)</dc:title>", in: package).map(decodingEntities) ?? ""
-  let author = firstMatch("<dc:creator\\b[^>]*>(.*?)</dc:creator>", in: package).map(decodingEntities) ?? ""
-  return sectioned(parts, title: title, author: author)
+  let authors = allMatches("<dc:creator\\b[^>]*>(.*?)</dc:creator>", in: package).map(decodingEntities)
+  let publisher = firstMatch("<dc:publisher\\b[^>]*>(.*?)</dc:publisher>", in: package).map(decodingEntities) ?? ""
+  // Conversion tools add dates of their own, marked with another event.
+  let date = firstMatch("<dc:date(?![^>]*event=[\"'](?!publication|original))[^>]*>(.*?)</dc:date>", in: package) ?? ""
+  return sectioned(parts, title: title, author: authors.joined(separator: "; "), publisher: publisher, date: date)
 }
 
 /// Reads the document from standard input, an already opened read-only descriptor.
-func extractDocument(format: DocumentFormat, allowsCopyRestricted: Bool) -> Extraction {
+func extractDocument(format: DocumentFormat) -> Extraction {
   guard let bytes = documentBytes(), !bytes.isEmpty else {
     return Extraction(warning: "Unreadable document")
   }
   var extraction: Extraction
   switch format {
-  case .pdf: extraction = extractPDF(bytes, allowsCopyRestricted: allowsCopyRestricted)
+  case .pdf: extraction = extractPDF(bytes)
   case .epub: extraction = extractEPUB(bytes)
   case .docx: extraction = extractWithTextSystem(bytes, as: .officeOpenXML)
   case .doc: extraction = extractWithTextSystem(bytes, as: .docFormat)
@@ -498,15 +503,14 @@ func extractDocument(format: DocumentFormat, allowsCopyRestricted: Bool) -> Extr
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-let allowsCopyRestricted = arguments.last == allowCopyRestrictedOption
 restrictProcess(allowsFileWrites: arguments.first == recognizeCommand)
 if arguments.first == renderCommand {
   let pageNumbers = (arguments.dropFirst().first ?? "").split(separator: ",").compactMap { Int($0) }
   let bytes = documentBytes() ?? Data()
-  exit(renderPDFPages(bytes, pageNumbers: pageNumbers, allowsCopyRestricted: allowsCopyRestricted) ? 0 : 1)
+  exit(renderPDFPages(bytes, pageNumbers: pageNumbers) ? 0 : 1)
 } else if arguments.first == recognizeCommand {
   FileHandle.standardOutput.write(try JSONEncoder().encode(recognizeRenderedPages()))
 } else {
   let format = arguments.first.flatMap(DocumentFormat.init(rawValue:)) ?? .pdf
-  FileHandle.standardOutput.write(try JSONEncoder().encode(extractDocument(format: format, allowsCopyRestricted: allowsCopyRestricted)))
+  FileHandle.standardOutput.write(try JSONEncoder().encode(extractDocument(format: format)))
 }

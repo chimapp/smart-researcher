@@ -160,14 +160,14 @@ private func openDocument(_ url: URL) -> OpenedDocument? {
 }
 
 private func extractText(
-  _ document: OpenedDocument, format: DocumentFormat, reader: URL, allowsCopyRestricted: Bool,
+  _ document: OpenedDocument, format: DocumentFormat, reader: URL,
   isCancelled: @escaping @Sendable () -> Bool
 ) -> Extraction {
   guard document.byteCount <= maxDocumentBytes, !document.sha256.isEmpty else {
     return Extraction(warning: "File exceeds 1 GB")
   }
   let output = runReaders(
-    [readerProcess(reader, arguments: [format.rawValue] + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []), input: document.handle)],
+    [readerProcess(reader, arguments: [format.rawValue], input: document.handle)],
     maxSeconds: ReaderLimits.current.maxSeconds, isCancelled: isCancelled)
   guard let json = output.json else { return Extraction(warning: output.stopReason) }
   return (try? JSONDecoder().decode(Extraction.self, from: json)) ?? Extraction(warning: "Reader stopped")
@@ -175,14 +175,13 @@ private func extractText(
 
 /// One reader draws the pages from the untrusted document; a second recognizes text in the pixels alone.
 private func recognizePages(
-  _ pages: [Int], of document: OpenedDocument, reader: URL, allowsCopyRestricted: Bool,
+  _ pages: [Int], of document: OpenedDocument, reader: URL,
   isCancelled: @escaping @Sendable () -> Bool
 ) -> Recognition {
   let pixels = Pipe()
   let renderer = readerProcess(
     reader,
-    arguments: [renderCommand, pages.map(String.init).joined(separator: ",")]
-      + (allowsCopyRestricted ? [allowCopyRestrictedOption] : []),
+    arguments: [renderCommand, pages.map(String.init).joined(separator: ",")],
     input: document.handle)
   renderer.standardOutput = pixels
   let recognizer = readerProcess(reader, arguments: [recognizeCommand], input: pixels)
@@ -272,13 +271,12 @@ func newSourceID() -> String {
   String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
 }
 
-func titleKeywords(filename: String, title: String, author: String) -> String {
-  ([filename] + [title, author].filter { !$0.isEmpty && $0 != filename }).joined(separator: " ")
-}
-
 private let documentColumns =
   "source_id,path,file_identity,title,page_count,warning,sha256,title_keywords,author,attribution,copying_restricted"
+private let publicationColumns = "publisher,published_year,first_published_year"
 private let documentInsert = "INSERT INTO documents(\(documentColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER))"
+private let publishedDocumentInsert =
+  "INSERT INTO documents(\(documentColumns),\(publicationColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,?,?)"
 
 extension Store {
   func scan(
@@ -397,7 +395,6 @@ extension Store {
       finished = true
       throw ReadingNeedsApproval(progress: progress)
     }
-    let allowsCopyRestricted = try readsCopyRestricted()
     var lastReport = Date()
     for path in documents.keys.sorted() {
       if isCancelled() { throw CancellationError() }
@@ -484,7 +481,7 @@ extension Store {
       progress.currentFile = url.lastPathComponent
       report(progress)
       let extraction = extractText(
-        opened, format: format, reader: reader, allowsCopyRestricted: allowsCopyRestricted,
+        opened, format: format, reader: reader,
         isCancelled: isCancelled)
       progress.parsed += 1
       if isCancelled() { throw CancellationError() }
@@ -494,18 +491,21 @@ extension Store {
         continue
       }
       if identity == previous?.fileIdentity && !extraction.pages.isEmpty { progress.changed += 1 }
-      let title = extraction.embeddedTitle.isEmpty ? filename : extraction.embeddedTitle
-      let author = extraction.embeddedAuthor
+      let embeddedTitle = cleanedTitle(extraction.embeddedTitle)
+      let title = embeddedTitle.isEmpty ? filename : embeddedTitle
+      let publication = extraction.publicationDetails
+      let author = publication.author
       let keywords = titleKeywords(filename: filename, title: title, author: author)
       let warning = extraction.pagesToRecognize.isEmpty ? extraction.warning : awaitingRecognitionWarning
       try transaction {
         if let previous { try removeDocument(previous.sourceID) }
         try run(
-          documentInsert,
+          publishedDocumentInsert,
           [
             sourceID, path, identity, title, String(extraction.pages.count), warning,
             extraction.sha256.isEmpty ? "" : opened.sha256, keywords, author, foldedForMatching(keywords),
-            extraction.isCopyRestricted ? "1" : "0",
+            extraction.isCopyRestricted ? "1" : "0", publication.publisher, publication.year,
+            publication.firstPublishedYear,
           ])
         try addPages(extraction.pages, labels: extraction.pageLabels, to: sourceID, keywords: keywords)
         try updateRunningHeads(of: sourceID)
@@ -567,14 +567,16 @@ extension Store {
     if let existing = try run("SELECT id FROM page_texts WHERE sha256=?", [textHash]).first?.first {
       return (existing, true)
     }
-    try run("INSERT INTO page_texts(sha256,use_count) VALUES(?,0)", [textHash])
+    try run(
+      "INSERT INTO page_texts(sha256,use_count,is_reference_list) VALUES(?,0,CAST(? AS INTEGER))",
+      [textHash, isReferenceListOrIndex(text) ? "1" : "0"])
     let created = String(lastInsertedRowID)
     try run(
       """
-      INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title)
-      VALUES(CAST(? AS INTEGER),?,?,?,?)
-      """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords)])
-    try addStems(ofText: created, body: text, titleKeywords: keywords)
+      INSERT INTO text_search(rowid,body,title_keywords,folded_body,folded_title,rejoined)
+      VALUES(CAST(? AS INTEGER),?,?,?,?,?)
+      """, [created, text, keywords, foldedIfNeeded(text), foldedIfNeeded(keywords), rejoinedWords(in: text)])
+    try addStems(ofText: created)
     try addSubjectCitations(in: text, textID: created, packs: packs)
     return (created, false)
   }
@@ -599,60 +601,55 @@ extension Store {
   }
 
   /// Reads waiting pages from their images in small batches, so quitting loses at most one batch.
+  /// macOS can fail to recognize text for a while, so pages that fail are not taken for pages without text.
   private func recognizeWaitingPages(
     in folder: URL, reader: URL, progress: inout ScanProgress, isCancelled: @escaping @Sendable () -> Bool,
     report: (ScanProgress) -> Void
   ) throws {
+    typealias PagesOfFile = (sha256: String, copies: [Row], pages: [Int])
     progress.isRecognizing = true
     report(progress)
-    let allowsCopyRestricted = try readsCopyRestricted()
-    let works = try run(
-      """
-      SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
-      JOIN documents d ON d.source_id=r.source_id GROUP BY d.sha256 ORDER BY min(d.path)
-      """)
-    for work in works {
-      let sha256 = work[0]
-      let pages = Set(work[1].split(separator: ",").compactMap { Int($0) }).sorted()
-      let copies = try run("SELECT path, file_identity, source_id FROM documents WHERE sha256=? ORDER BY path", [sha256])
-      for batch in stride(from: 0, to: pages.count, by: maxPagesPerRecognition).map({
-        Array(pages[$0..<min($0 + maxPagesPerRecognition, pages.count)])
-      }) {
-        if isCancelled() { throw CancellationError() }
-        if DiskReserve.isLow {
-          try setValue("low disk space", for: "status")
-          throw LibraryError(.diskAlmostFull)
-        }
-        let readable = copies.lazy.compactMap { copy -> (path: String, opened: OpenedDocument)? in
-          guard let file = try? verifiedFile(in: folder, relativePath: copy[0], expectedIdentity: copy[1]),
-            let opened = openDocument(file), opened.sha256 == sha256
-          else { return nil }
-          return (copy[0], opened)
-        }.first
-        // An unreadable file keeps its pages waiting for the next check.
-        guard let readable else { break }
-        progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
-        report(progress)
-        let recognition = recognizePages(
-          batch, of: readable.opened, reader: reader, allowsCopyRestricted: allowsCopyRestricted,
-          isCancelled: isCancelled)
-        if isCancelled() { throw CancellationError() }
-        let textByPage = recognition.sha256 == sha256
-          ? Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first }) : [:]
-        try transaction {
-          let packs = try enabledSubjectPacks()
-          for page in batch {
-            for copy in copies {
-              try storeRecognizedText(textByPage[page] ?? "", page: page, sourceID: copy[2], packs: packs)
-            }
-          }
-          try setValue(String(progress.pagesRecognized + batch.count), for: pagesReadEarlierKey)
-        }
-        progress.pagesRecognized += batch.count
-        report(progress)
+
+    /// Holds only the pages that worked; nil when no copy of the file can be opened.
+    func recognizedText(of pages: [Int], in file: PagesOfFile) throws -> [Int: String]? {
+      if isCancelled() { throw CancellationError() }
+      if DiskReserve.isLow {
+        try setValue("low disk space", for: "status")
+        throw LibraryError(.diskAlmostFull)
       }
+      let readable = file.copies.lazy.compactMap { copy -> (path: String, opened: OpenedDocument)? in
+        guard let url = try? verifiedFile(in: folder, relativePath: copy[0], expectedIdentity: copy[1]),
+          let opened = openDocument(url), opened.sha256 == file.sha256
+        else { return nil }
+        return (copy[0], opened)
+      }.first
+      guard let readable else { return nil }
+      progress.currentFile = URL(fileURLWithPath: readable.path).lastPathComponent
+      report(progress)
+      let recognition = recognizePages(pages, of: readable.opened, reader: reader, isCancelled: isCancelled)
+      if isCancelled() { throw CancellationError() }
+      guard recognition.sha256 == file.sha256 else { return [:] }
+      return Dictionary(recognition.pages.map { ($0.page, $0.text) }, uniquingKeysWith: { first, _ in first })
+        .filter { pages.contains($0.key) }
+    }
+    func store(_ textByPage: [Int: String], of file: PagesOfFile) throws {
+      guard !textByPage.isEmpty else { return }
       try transaction {
-        for copy in copies { try updateRunningHeads(of: copy[2]) }
+        let packs = try enabledSubjectPacks()
+        for (page, text) in textByPage.sorted(by: { $0.key < $1.key }) {
+          for copy in file.copies { try storeRecognizedText(text, page: page, sourceID: copy[2], packs: packs) }
+        }
+        try setValue(String(progress.pagesRecognized + textByPage.count), for: pagesReadEarlierKey)
+      }
+      progress.pagesRecognized += textByPage.count
+      report(progress)
+    }
+    func updateFile(_ file: PagesOfFile) throws {
+      try transaction {
+        for copy in file.copies {
+          try updateRunningHeads(of: copy[2])
+          try updatePublicationDetails(of: copy[2])
+        }
       }
       try run(
         """
@@ -661,8 +658,51 @@ extension Store {
             WHEN NOT EXISTS(SELECT 1 FROM document_pages p WHERE p.source_id=documents.source_id) THEN ?2
             ELSE '' END
         WHERE sha256=?3 AND warning IN (?1, ?2, '')
-        """, [awaitingRecognitionWarning, noTextWarning, sha256])
+        """, [awaitingRecognitionWarning, noTextWarning, file.sha256])
     }
+
+    let files = try run(
+      """
+      SELECT d.sha256, group_concat(DISTINCT r.page) FROM pages_to_recognize r
+      JOIN documents d ON d.source_id=r.source_id GROUP BY d.sha256 ORDER BY min(d.path)
+      """
+    ).map { row -> PagesOfFile in
+      (
+        sha256: row[0],
+        copies: try run("SELECT path, file_identity, source_id FROM documents WHERE sha256=? ORDER BY path", [row[0]]),
+        pages: Set(row[1].split(separator: ",").compactMap { Int($0) }).sorted()
+      )
+    }
+    var failed = [PagesOfFile]()
+    var recognitionWorks = false
+    everyFile: for file in files {
+      for start in stride(from: 0, to: file.pages.count, by: maxPagesPerRecognition) {
+        let batch = Array(file.pages[start..<min(start + maxPagesPerRecognition, file.pages.count)])
+        // An unreadable file keeps its pages waiting for the next check.
+        guard let textByPage = try recognizedText(of: batch, in: file) else { break }
+        try store(textByPage, of: file)
+        if !textByPage.isEmpty { recognitionWorks = true }
+        let missing = batch.filter { textByPage[$0] == nil }
+        if !missing.isEmpty { failed.append((file.sha256, file.copies, missing)) }
+        // Two failures and no success point to macOS rather than to a page.
+        if !recognitionWorks && failed.count == 2 { break everyFile }
+      }
+      try updateFile(file)
+    }
+    var failedRounds = 0
+    if !recognitionWorks && !failed.isEmpty { failedRounds = (Int(try value(for: failedRecognitionRoundsKey)) ?? 0) + 1 }
+    if recognitionWorks || failedRounds == maxFailedRecognitionRounds {
+      failedRounds = 0
+      // One page at a time, so a page that can never be read costs no other page.
+      for file in failed {
+        for page in file.pages {
+          guard let textByPage = try recognizedText(of: [page], in: file) else { break }
+          try store([page: textByPage[page] ?? ""], of: file)
+        }
+        try updateFile(file)
+      }
+    }
+    try setValue(String(failedRounds), for: failedRecognitionRoundsKey)
     try setValue("0", for: pagesReadEarlierKey)
     progress.isRecognizing = false
     progress.currentFile = ""
@@ -708,11 +748,12 @@ extension Store {
     keywords: String
   ) throws {
     let details = try run(
-      "SELECT page_count, warning, copying_restricted FROM documents WHERE source_id=?", [original.sourceID])[0]
+      "SELECT page_count,warning,copying_restricted,\(publicationColumns) FROM documents WHERE source_id=?",
+      [original.sourceID])[0]
     try run(
-      documentInsert,
+      publishedDocumentInsert,
       [sourceID, path, identity, original.title, details[0], details[1], original.sha256, keywords,
-       original.author, foldedForMatching(keywords), details[2]])
+       original.author, foldedForMatching(keywords)] + details[2...])
     try run(
       "INSERT INTO document_pages SELECT ?, page, text_id, page_label, recognized FROM document_pages WHERE source_id=?",
       [sourceID, original.sourceID])
@@ -726,13 +767,5 @@ extension Store {
       """, [sourceID])
     try refreshTitleKeywords(ofDocument: sourceID)
     try updateRunningHeads(of: sourceID)
-  }
-
-  private func refreshTitleKeywords(ofDocument sourceID: String) throws {
-    for row in try run(
-      "SELECT DISTINCT text_id FROM document_pages WHERE source_id=?", [sourceID])
-    {
-      try refreshTitleKeywords(ofText: row[0])
-    }
   }
 }
