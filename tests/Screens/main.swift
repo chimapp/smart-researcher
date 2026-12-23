@@ -243,24 +243,32 @@ func renderSiteScreens(
   model.lastToolRequest = morning
   // Researchers type a few words from ChatGPT's answer, so the shot shows a word search.
   ShotSettings.checkQuery = "delta front"
-  model.sourceSearch.matchingBooks = 2
   model.sourceSearch.searchedWords = ["delta", "front"]
   model.sourceSearch.books = [
     sampleHit(
       "A Fictional Study of River Deltas", page: 42,
       text:
         "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read.",
-      author: "Ines Varga", matchingPages: 23),
+      author: "Ines Varga", publisher: "Lagoon University Press", year: "2004", firstPublishedYear: "1961", matchingPages: 23),
     sampleHit(
       "Coastal Landforms: An Invented Reader", page: 118,
       text: "Where the delta front meets open water, fine silt settles in layers that record each flood season.",
-      author: "Omar Fabricado", matchingPages: 4),
+      author: "Omar Fabricado", publisher: "Reed & Quill", year: "2019", matchingPages: 4),
+    sampleHit(
+      "Letters from the Estuary", page: 6,
+      text: "She walked out to the delta front at low tide and wrote down the name of every channel.",
+      format: "epub", chapter: "Chapter 6", author: "Mara Inventa", year: "1998", matchingPages: 2),
+    sampleHit(
+      "Rivers, Ports and Imagined Trade", page: 203,
+      text: "Merchants moved their warehouses each time the delta front advanced past the old harbour wall.",
+      author: "Tomas Fabel", publisher: "Saltmarsh Books", year: "2011", matchingPages: 1),
   ]
+  model.sourceSearch.matchingBooks = model.sourceSearch.books.count
   model.sourceSearch.hasSearched = true
   for (suffix, chinese) in [("en", false), ("zh", true)] {
     try window("library-" + suffix, chinese, .library, 400, [])
     try window("connect-" + suffix, chinese, .connect, 790, [])
-    try window("check-" + suffix, chinese, .checkSource, 592, [])
+    try window("check-" + suffix, chinese, .checkSource, 660, [])
   }
 }
 
