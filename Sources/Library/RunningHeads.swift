@@ -49,6 +49,27 @@ func runningHeads(inPages pages: [String]) -> Set<String> {
 /// Reads the heading keys stored with a document.
 func storedHeadingKeys(_ stored: String) -> Set<String> { Set(stored.split(separator: "\n").map(String.init)) }
 
+/// Settles most pages quickly, because matching word forms is slow. False means that only a full match can tell.
+func isPlainlyOutsideRunningHeads(_ term: String, _ text: String, _ heads: Set<String>) -> Bool {
+  let word = Array(term.lowercased().utf8)
+  guard !word.isEmpty, word.allSatisfy({ $0 < 128 }) else { return false }
+  var text = text
+  let wordStarts = text.withUTF8 { bytes in
+    bytes.indices.filter { start in
+      guard start == 0 || bytes[start - 1] == 32 || bytes[start - 1] == 10, start + word.count <= bytes.count
+      else { return false }
+      return word.indices.allSatisfy { index in
+        let byte = bytes[start + index]
+        return ((65...90).contains(byte) ? byte + 32 : byte) == word[index]
+      }
+    }
+  }
+  return wordStarts.contains { start in
+    let position = text.utf8.index(text.startIndex, offsetBy: start)
+    return !heads.contains(headingKey(String(text[text.lineRange(for: position..<position)])))
+  }
+}
+
 func textWithoutRunningHeads(_ text: String, heads: Set<String>) -> String {
   text.split(whereSeparator: \.isNewline).filter { !heads.contains(headingKey(String($0))) }
     .joined(separator: "\n")
