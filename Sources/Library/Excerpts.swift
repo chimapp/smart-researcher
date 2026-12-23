@@ -1,6 +1,10 @@
 import Foundation
 
-private let excerptRadius = 260
+private let excerptRadius = 400
+let longestPassageCharacters = 2 * excerptRadius + 100
+/// Searched words further apart than this are not shown in one excerpt.
+private let widestSpanOfWords = 400
+private let maxOccurrencesPerWord = 20
 
 private func onOneLine(_ text: String) -> String {
   withPlainLetters(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
@@ -10,39 +14,62 @@ func excerpt(of body: String, around citedAs: String) -> String {
   let flattened = onOneLine(body)
   guard let found = flattened.range(of: citedAs.split(whereSeparator: \.isWhitespace).joined(separator: " "))
   else { return String(flattened.prefix(excerptRadius * 2)) }
-  let start = flattened.index(found.lowerBound, offsetBy: -excerptRadius, limitedBy: flattened.startIndex)
-    ?? flattened.startIndex
-  let end = flattened.index(found.upperBound, offsetBy: excerptRadius, limitedBy: flattened.endIndex)
-    ?? flattened.endIndex
-  return (start == flattened.startIndex ? "" : "… ") + flattened[start..<end]
-    + (end == flattened.endIndex ? "" : " …")
+  return excerpt(of: flattened, aroundRange: found)
 }
 
-/// FTS snippets ignore matches found only in the folded columns.
-func excerptShowingTerms(snippet: String, body: String, terms: [String]) -> String {
-  let snippet = withPlainLetters(snippet)
-  guard !terms.isEmpty, !terms.contains(where: { rangeOfWordForm($0, in: snippet) != nil }) else { return snippet }
-  let flattened = onOneLine(body)
-  guard let found = terms.lazy.compactMap({ rangeOfWordForm($0, in: flattened) }).first else { return snippet }
-  return excerpt(of: flattened, around: String(flattened[found]))
+private func excerpt(of flattened: String, aroundRange found: Range<String.Index>) -> String {
+  let radius = max(excerptRadius - flattened.distance(from: found.lowerBound, to: found.upperBound) / 2, 0)
+  let start = flattened.index(found.lowerBound, offsetBy: -radius, limitedBy: flattened.startIndex) ?? flattened.startIndex
+  let end = flattened.index(found.upperBound, offsetBy: radius, limitedBy: flattened.endIndex) ?? flattened.endIndex
+  return (start == flattened.startIndex ? "" : "… ") + flattened[start..<end] + (end == flattened.endIndex ? "" : " …")
+}
+
+/// The shortest stretch that shows the most of the searched words, or nil when none is found.
+func closestWords(_ terms: [String], in text: String, within widest: Int = widestSpanOfWords) -> Range<String.Index>? {
+  var occurrences = [(term: Int, range: Range<String.Index>, start: Int, end: Int)]()
+  for (index, term) in Set(terms.map { $0.lowercased() }).sorted().enumerated() {
+    var position = text.startIndex
+    for _ in 0..<maxOccurrencesPerWord {
+      guard let found = rangeOfWordForm(term, in: text, from: position), !found.isEmpty else { break }
+      occurrences.append((index, found, found.lowerBound.utf16Offset(in: text), found.upperBound.utf16Offset(in: text)))
+      position = found.upperBound
+    }
+  }
+  occurrences.sort { $0.start < $1.start }
+  var best: (terms: Int, length: Int, range: Range<String.Index>)?
+  for (index, first) in occurrences.enumerated() {
+    var shown = Set<Int>()
+    for last in occurrences[index...] {
+      let length = last.end - first.start
+      guard length <= widest || last.start == first.start else { break }
+      guard shown.insert(last.term).inserted, last.range.upperBound >= first.range.upperBound else { continue }
+      if best == nil || shown.count > best!.terms || (shown.count == best!.terms && length < best!.length) {
+        best = (shown.count, length, first.range.lowerBound..<last.range.upperBound)
+      }
+    }
+  }
+  return best?.range
 }
 
 /// Finds a term, or for an English word another form of it, such as "condition" for "conditions".
-func rangeOfWordForm(_ term: String, in text: String) -> Range<String.Index>? {
+func rangeOfWordForm(_ term: String, in text: String, from position: String.Index? = nil) -> Range<String.Index>? {
+  let searched = (position ?? text.startIndex)..<text.endIndex
   let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
   guard term.unicodeScalars.allSatisfy({ $0.isASCII }) else {
-    return text.range(of: term, options: options) ?? rangeOfWrappedWord(term, from: "", in: text)
+    return text.range(of: term, options: options, range: searched) ?? rangeOfWrappedWord(term, from: "", in: text, searched)
   }
   let sharedStart = term.count > 4 ? String(term.prefix(max(4, (term.count + 1) / 2))) : term
   for wordStart in [term, sharedStart] {
     if let found = text.range(of: "\\b" + NSRegularExpression.escapedPattern(for: wordStart),
-      options: options.union(.regularExpression)) { return found }
+      options: options.union(.regularExpression), range: searched) { return found }
   }
-  return rangeOfWrappedWord(term, from: "\\b", in: text)
+  return rangeOfWrappedWord(term, from: "\\b", in: text, searched)
 }
 
 /// Finds a word that continues on the next line, with a hyphen or, in Chinese and Japanese, without one.
-private func rangeOfWrappedWord(_ term: String, from start: String, in text: String) -> Range<String.Index>? {
+private func rangeOfWrappedWord(_ term: String, from start: String, in text: String, _ searched: Range<String.Index>)
+  -> Range<String.Index>?
+{
   var pattern = start
   for (index, character) in zip(term.indices, term) {
     if index != term.startIndex {
@@ -51,14 +78,13 @@ private func rangeOfWrappedWord(_ term: String, from start: String, in text: Str
     }
     pattern += NSRegularExpression.escapedPattern(for: String(character))
   }
-  return text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+  return text.range(of: pattern, options: [.regularExpression, .caseInsensitive], range: searched)
 }
 
 func excerpt(of body: String, aroundAnyOf terms: [String]) -> String {
   let flattened = onOneLine(body)
-  guard let found = terms.lazy.compactMap({ rangeOfWordForm($0, in: flattened) }).first
-  else { return String(flattened.prefix(excerptRadius * 2)) }
-  return excerpt(of: flattened, around: String(flattened[found]))
+  guard let found = closestWords(terms, in: flattened) else { return String(flattened.prefix(excerptRadius * 2)) }
+  return excerpt(of: flattened, aroundRange: found)
 }
 
 /// Cuts text at a character boundary so its UTF-8 form fits. Bytes track ChatGPT tokens better than characters.
@@ -74,10 +100,11 @@ func shortened(_ text: String, toBytes limit: Int) -> String {
   return kept + "…"
 }
 
-/// Cuts a passage to size around the first searched word it shows.
+/// Cuts a passage to size around the place where most of the searched words stand together.
 func shortened(_ passage: String, toBytes limit: Int, around terms: [String]) -> String {
   guard passage.utf8.count > limit else { return passage }
-  let found = terms.lazy.compactMap { rangeOfWordForm($0, in: passage) }.first
+  // A byte limit allows fewer characters outside ASCII, and room is left for some words around those found.
+  let found = closestWords(terms, in: passage, within: limit * passage.count / passage.utf8.count * 3 / 4)
     ?? passage.startIndex..<passage.startIndex
   var start = found.lowerBound
   var end = found.upperBound

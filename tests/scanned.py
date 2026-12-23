@@ -135,7 +135,7 @@ def upgrade_from_version_6(lab):
         mark_as_version(db, 6)
     lab.driver("open")
     with read_index(lab) as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 14
+        assert db.execute("pragma user_version").fetchone()[0] == 15
         rereads = {path for (path,) in db.execute("select path from documents where file_identity='' and sha256=''")}
     assert rereads == {"Scans/Mixed notes.pdf", "Scans/Cover only.pdf"}, rereads
     assert lab.driver("scan-pages", timeout=300) == "2 2"
@@ -148,7 +148,7 @@ def recovery_of_dropped_pages(lab):
     path, numbered = "Scans/River Deltas.pdf", "Scans/Two columns.pdf"
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
         db.execute("delete from document_pages where page=1 and source_id=?", (source_id(lab, path),))
-        db.execute("insert into page_texts values(900000,'page number only',1)")
+        db.execute("insert into page_texts(id,sha256,use_count) values(900000,'page number only',1)")
         db.execute("insert into text_search(rowid,body,title_keywords,folded_body,folded_title,rejoined) "
                    "values(900000,'12','Two columns','','','')")
         db.execute("insert into stem_search(rowid,body,title_keywords) values(900000,'12 ','Two columns')")
@@ -194,7 +194,7 @@ def letter_pairs(lab):
         mark_as_version(db, 7)
     lab.driver("open")
     with read_index(lab) as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 14
+        assert db.execute("pragma user_version").fetchone()[0] == 15
         waiting = {page for (page,) in db.execute("select page from pages_to_recognize")}
     assert waiting == {1, 2}, waiting
     with sqlite3.connect(lab.profile / "library.sqlite") as db:

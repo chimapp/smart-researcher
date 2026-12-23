@@ -32,6 +32,12 @@ private let phrasePattern = try! NSRegularExpression(pattern: #"["“”„]([^"
 
 private let apostrophes: Set<Character> = ["'", "\u{2019}", "\u{02BC}"]
 
+/// English words that say nothing about a page's subject. The list stays short, because in some titles and
+/// languages a longer one would leave out words that matter.
+private let commonWords: Set<String> = [
+  "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with",
+]
+
 /// Leaves out the single letters an apostrophe cuts off, such as in "Weber's" and "l'éducation":
 /// a page about Weber need not say "Weber's".
 private func keywords(in text: String) -> [String] {
@@ -106,7 +112,11 @@ extension Store {
     let wordings = try queries.map { query in
       let (references, remainder) = subjectReferences(inQuery: query, packs: packs)
       let (phrases, keywords) = phrasesAndKeywords(remainder)
-      let wording = Wording(references: references + filterReferences, phrases: phrases, keywords: keywords)
+      let meaningful = keywords.filter { !commonWords.contains($0.lowercased()) }
+      // Common words are searched only when nothing else is left.
+      let hasOtherTerms = !(meaningful.isEmpty && phrases.isEmpty && references.isEmpty)
+      let wording = Wording(
+        references: references + filterReferences, phrases: phrases, keywords: hasOtherTerms ? meaningful : keywords)
       guard wording.terms.count <= maxTermsPerWording, !(wording.terms.isEmpty && wording.references.isEmpty)
       else { throw LibraryError(.invalidSearch) }
       return wording

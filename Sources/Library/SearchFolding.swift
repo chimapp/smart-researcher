@@ -119,6 +119,23 @@ enum SearchedPart {
   }
 }
 
+/// Words between the first and the last searched one when they stand close together: a sentence or two.
+private let closeWordDistance = 15
+
+/// An FTS5 query matching pages where all the words or phrases stand close together.
+func closeTogether(_ parts: [[String]]) -> String {
+  func near(_ column: String, _ phrases: [String]) -> String {
+    "({\(column)}: NEAR(\(phrases.map { "\"" + $0 + "\"" }.joined(separator: " ")), \(closeWordDistance)))"
+  }
+  let folded = parts.map { foldedForSearch($0.joined(separator: " ")).split(separator: " ").joined(separator: " ") }
+  return near("body", parts.map { $0.joined(separator: " ") }) + " OR " + near("folded_body", folded)
+}
+
+/// The same for other forms of English words.
+func wordFormsCloseTogether(_ words: [String]) -> String {
+  "({body}: NEAR(\(words.map { "\"" + $0 + "\"" }.joined(separator: " ")), \(closeWordDistance)))"
+}
+
 /// An FTS5 query term matching the words as written or in folded form.
 func searchTerm(for words: [String], in part: SearchedPart = .textAndTitle) -> String {
   let quoted = "\"" + words.joined(separator: " ") + "\""

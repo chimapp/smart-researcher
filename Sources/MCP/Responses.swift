@@ -4,7 +4,9 @@ import Foundation
 
 let maxSearchResponseBytes = 4500
 let maxQuoteResponseBytes = 6000
-private let excerptByteSteps = [400, 250, 120]
+/// The first passages are the likeliest to be quoted, and a fuller excerpt there saves reading the page.
+private let longExcerpts = 3
+private let excerptByteSteps = [(first: 650, rest: 160), (first: 400, rest: 120), (first: 250, rest: 120), (first: 120, rest: 120)]
 
 func encoded(_ payload: JSONObject) throws -> Data {
   try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -40,17 +42,18 @@ extension Hit {
     return summary
   }
 
-  func passageSummary(excerptBytes: Int, terms: [String], withDetails: Bool) -> JSONObject {
+  /// A book's title, author and warning are given once, with its first passage.
+  func passageSummary(excerptBytes: Int, terms: [String], withDetails: Bool, isFirstOfBook: Bool) -> JSONObject {
     var summary = matchSummary
     summary["filename"] = shortenedFilename(filename, toBytes: withDetails ? 160 : 100)
     summary["excerpt"] = shortened(text, toBytes: excerptBytes, around: terms)
     if isRecognized { summary["recognized_from_scan"] = true }
     guard withDetails else { return summary }
-    if title != (filename as NSString).deletingPathExtension && title != filename {
+    if isFirstOfBook, title != (filename as NSString).deletingPathExtension && title != filename {
       summary["unverified_title"] = shortened(title, toBytes: 120)
     }
-    if !publication.author.isEmpty { summary["unverified_author"] = shortened(publication.author, toBytes: 80) }
-    if !warning.isEmpty { summary["warning"] = warning }
+    if isFirstOfBook, !publication.author.isEmpty { summary["unverified_author"] = shortened(publication.author, toBytes: 80) }
+    if isFirstOfBook, !warning.isEmpty { summary["warning"] = warning }
     if !pageLabel.isEmpty {
       if format.hasFixedPages {
         summary["unverified_page_label"] = shortened(pageLabel, toBytes: 40)
@@ -89,10 +92,12 @@ func searchResponse(_ search: SearchResult, terms: [String], referenceLabels: [S
   if search.partialMatchBooks > 0 { response["partial_match_books"] = search.partialMatchBooks }
   if search.skippedUnavailable { response["unavailable_hits"] = true }
   if !referenceLabels.isEmpty { response["reference_filter"] = referenceLabels }
-  for excerptBytes in excerptByteSteps {
-    let isLastStep = excerptBytes == excerptByteSteps.last
-    response["matches"] = search.hits.map {
-      $0.passageSummary(excerptBytes: excerptBytes, terms: terms, withDetails: !isLastStep)
+  for (step, excerptBytes) in excerptByteSteps.enumerated() {
+    var describedBooks = Set<String>()
+    response["matches"] = search.hits.enumerated().map { place, hit in
+      hit.passageSummary(
+        excerptBytes: place < longExcerpts ? excerptBytes.first : excerptBytes.rest, terms: terms,
+        withDetails: step < excerptByteSteps.count - 1, isFirstOfBook: describedBooks.insert(hit.sourceID).inserted)
     }
     var otherBooks = search.otherBooks.map(\.bookSummary)
     while true {

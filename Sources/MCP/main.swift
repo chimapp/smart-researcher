@@ -5,6 +5,9 @@ private let appBundleID = "local.smartresearcher.pilot"
 private let maxRequestBytes = 131072
 private let maxPassageCharacters = 6000
 private let adjoiningPageCharacters = 1500
+private let maxOtherPages = 5
+/// A shorter piece of a page is not worth returning; the page is named in not_read instead.
+private let minPassagePieceCharacters = 500
 private let maxQuotesPerCheck = 10
 
 private func stringSchema(maxLength: Int) -> JSONObject {
@@ -34,7 +37,7 @@ private func referenceDescription(_ packs: [SubjectPack]) -> String {
 private func tools(packs: [SubjectPack]) -> [JSONObject] { [
   toolDefinition(
     "search_library",
-    "Search the user's Academic Folder, which they may call their library, books, papers or readings; ChatGPT's own Library of uploaded files is separate. Every word of query must be on the page, title or author, so use 1 to 4 keywords; other forms of an English word also match. Put exact phrases in double quotes. It matches words, not meaning: in the same call, pass up to \(maxWordings - 1) synonyms, translations or other spellings (colour and color, 學習 and 学习) as other_wordings, each a full alternative query. Capitals and Latin accents are ignored, so leave out spellings that differ only in those. Returns the total matching_books, up to six passages from the best books, then other_books without passages. To list every book, pass next_cursor as cursor with the same arguments until it is absent. To see more of one book, pass its source_id. missing_word marks a partial match, which matching_books leaves out. matching_pages 0 means only the title or a heading matched. continues_on_next_page means the quoted phrase runs over a page break. unavailable_hits means some matching files could not be opened. Optional filters: folder substring, author (unverified) and "
+    "Search the user's Academic Folder, which they may call their library, books, papers or readings; ChatGPT's own Library of uploaded files is separate. Every word of query must be on the page, title or author, so use 1 to 4 keywords; other forms of an English word also match. Put exact phrases in double quotes. It matches words, not meaning: in the same call, pass up to \(maxWordings - 1) synonyms, translations or other spellings (colour and color, 學習 and 学习) as other_wordings, each a full alternative query. Capitals and Latin accents are ignored, so leave out spellings that differ only in those. Returns the total matching_books, up to six passages from the best books, the first three longer, then other_books without passages. To list every book, pass next_cursor as cursor with the same arguments until it is absent. To see more of one book, pass its source_id. missing_word marks a partial match, which matching_books leaves out. matching_pages 0 means only the title or a heading matched. continues_on_next_page means the quoted phrase runs over a page break. unavailable_hits means some matching files could not be opened. Optional filters: folder substring, author (unverified) and "
       + referenceDescription(packs) + ". pdf_page is the physical PDF page; unverified_page_label may differ from the printed page. Files without fixed pages give section and chapter: cite those, never a page number. recognized_from_scan text may misread letters, so tell the researcher to check the page. Judge relevance from the excerpts, then use read_passage only for pages you will quote or cannot judge from the excerpt.",
     [
       "query": stringSchema(maxLength: 160),
@@ -46,11 +49,18 @@ private func tools(packs: [SubjectPack]) -> [JSONObject] { [
     required: ["query"]),
   toolDefinition(
     "read_passage",
-    "Read one PDF page, or one section of another format, by source_id, before quoting it; page is the pdf_page or section number. For long text pass the returned next_offset. Set context to 1 to also get the end of the previous page or section and the start of the next, each labelled with its number.",
+    "Read one PDF page, or one section of another format, by source_id, before quoting it; page is the pdf_page or section number. For long text pass the returned next_offset. Set context to 1 to also get the end of the previous page or section and the start of the next, each labelled with its number. To read several pages, name up to \(maxOtherPages) more in other_pages of the same call. One call returns at most \(maxPassageCharacters) characters in all, about two dense pages; not_read lists pages to ask for next.",
     [
       "source_id": sourceIDSchema, "page": ["type": "integer", "minimum": 1],
       "offset": ["type": "integer", "minimum": 0],
       "context": ["type": "integer", "minimum": 0, "maximum": 1],
+      "other_pages": [
+        "type": "array", "maxItems": maxOtherPages,
+        "items": [
+          "type": "object", "properties": ["source_id": sourceIDSchema, "page": ["type": "integer", "minimum": 1] as JSONObject],
+          "required": ["source_id", "page"], "additionalProperties": false,
+        ] as JSONObject,
+      ] as JSONObject,
     ],
     required: ["source_id", "page"]),
   toolDefinition(
@@ -67,6 +77,46 @@ private func tools(packs: [SubjectPack]) -> [JSONObject] { [
     ],
     required: ["quotes"]),
 ] }
+
+/// Reads further pages in order until the text limit is reached, and names those that did not fit.
+private func addOtherPages(
+  _ requested: [(sourceID: String, page: Int)], to result: inout JSONObject, characters: Int, store: Store
+) throws {
+  var remaining = characters
+  var describedSources = Set([result["source_id"] as? String])
+  var pages = [JSONObject]()
+  var notRead = [JSONObject]()
+  for request in requested {
+    let hit: Hit
+    do {
+      hit = try store.page(request.sourceID, request.page)
+    } catch {
+      let message = LibraryError.wrapping(error).errorDescription ?? ""
+      pages.append(["source_id": request.sourceID, "page": request.page, "error": message])
+      continue
+    }
+    // Once a page does not fit, later ones wait too, so pages are returned in the order asked for.
+    guard notRead.isEmpty, hit.text.count <= remaining || remaining >= minPassagePieceCharacters else {
+      notRead.append(["source_id": request.sourceID, "page": request.page])
+      continue
+    }
+    let isNewSource = describedSources.insert(hit.sourceID).inserted
+    var page = isNewSource ? hit.citation : hit.citation.filter { pageDetails.contains($0.key) }
+    let passage = String(hit.text.prefix(remaining))
+    page["text"] = passage
+    if passage.count < hit.text.count { page["next_offset"] = passage.count }
+    remaining -= passage.count
+    pages.append(page)
+  }
+  if !pages.isEmpty { result["other_pages"] = pages }
+  if !notRead.isEmpty { result["not_read"] = notRead }
+}
+
+/// What differs between pages of one source; the rest is given with its first page only.
+private let pageDetails: Set<String> = [
+  "source_id", "pdf_page", "section", "chapter", "unverified_page_label", "page_label_repeats", "recognized_from_scan",
+  "same_text_elsewhere",
+]
 
 private func switchedOnPacks() -> [SubjectPack] {
   (try? Store().enabledSubjectPacks()) ?? subjectPacks.filter(\.isAlwaysOn)
@@ -88,8 +138,8 @@ func callTool(_ name: String, _ arguments: JSONObject) throws -> JSONObject {
     else { throw LibraryError(.invalidToolRequest, "Invalid \(key).") }
     return value
   }
-  func integer(_ key: String, minimum: Int) throws -> Int {
-    guard let number = arguments[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+  func integer(_ key: String, in values: JSONObject? = nil, minimum: Int) throws -> Int {
+    guard let number = (values ?? arguments)[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
       let value = Int(exactly: number), value >= minimum
     else { throw LibraryError(.invalidToolRequest, "Invalid \(key).") }
     return value
@@ -151,6 +201,13 @@ func callTool(_ name: String, _ arguments: JSONObject) throws -> JSONObject {
       }
       result["adjoining_pages"] = adjoining
     }
+    guard let otherPages = (arguments["other_pages"] ?? [JSONObject]()) as? [JSONObject],
+      otherPages.count <= maxOtherPages, otherPages.allSatisfy({ Set($0.keys) == ["source_id", "page"] })
+    else { throw LibraryError(.invalidToolRequest, "Invalid other_pages.") }
+    let requested = try otherPages.map {
+      (sourceID: try text("source_id", in: $0, maxLength: 16), page: try integer("page", in: $0, minimum: 1))
+    }
+    try addOtherPages(requested, to: &result, characters: budget - passage.count, store: store)
   case "verify_quote":
     guard let quotes = arguments["quotes"] as? [JSONObject], (1...maxQuotesPerCheck).contains(quotes.count),
       quotes.allSatisfy({ Set($0.keys) == ["source_id", "text"] })

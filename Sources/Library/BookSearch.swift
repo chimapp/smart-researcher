@@ -44,9 +44,22 @@ private let minPagesCheckedPerBook = 20
 private enum MatchKind {
   static let exactWords = 0.0
   static let wordForms = 1.0
-  static let onlyInRunningHeads = 2.0
-  static let partial = 3.0
+  /// Full matches in reference lists and book indexes, which name a subject without discussing it.
+  static let inReferenceLists = 2.0
+  static let onlyInRunningHeads = 3.0
+  static let partial = 4.0
 }
+
+/// How far each sign can move a match within its kind. The rest is the relevance score.
+private enum Weight {
+  static let wordsApart = 0.3
+  static let foundByFewerWordings = 0.2
+  static let fewerStrongPages = 0.2
+  /// Keeps the weakest match below the next kind.
+  static let withinKind = 0.999
+}
+
+private let strongPagesPerBook = 3
 
 struct RankedPage {
   let sourceID: String
@@ -91,6 +104,7 @@ private struct RunningHeads {
 struct RankedBook {
   var bestPage: RankedPage
   var matchingPages: Int
+  fileprivate var order = 0.0
   var matchingPagesIsMinimum = false
   var isPartialMatch: Bool { !bestPage.missingWord.isEmpty }
 }
@@ -130,12 +144,16 @@ func documentConditions(_ filters: SearchFilters, _ parameters: inout SQLParamet
 /// Ranks matching pages once into a temporary table, from which books are grouped and pages listed.
 private struct PageRanking {
   private let table: String
+  private let isPartial: Bool
+  private let wordingCount: Int
   private let isFiltered: Bool
   private var parameters = SQLParameters()
   private var tables = [String]()
   private var matches = [String]()
 
   init(_ request: SearchRequest, partial: Bool) {
+    isPartial = partial
+    wordingCount = request.wordings.count
     table = partial ? "partial_pages" : "ranked_pages"
     let filters = request.filters
     isFiltered = !(filters.folder.isEmpty && filters.author.isEmpty && filters.sourceID.isEmpty)
@@ -146,6 +164,19 @@ private struct PageRanking {
   }
 
   var isEmpty: Bool { matches.isEmpty }
+
+  /// Partial matches in lists follow the other partial matches.
+  private var orderInReferenceList: String {
+    isPartial ? "\(agreedOrder)+1" : "\(MatchKind.inReferenceLists)+(\(agreedOrder))/\(MatchKind.inReferenceLists)"
+  }
+
+  /// Moves a page up within its kind the more wordings find it.
+  private var agreedOrder: String {
+    guard wordingCount > 1 else { return "match_order" }
+    let kind = "CAST(match_order AS INTEGER)"
+    return "\(kind)+\(Weight.withinKind)*(\(1 - Weight.foundByFewerWordings)*(match_order-\(kind))"
+      + "+\(Weight.foundByFewerWordings)*(1-(wordings-1.0)/\(wordingCount - 1)))"
+  }
 
   private mutating func addAllowedDocuments(_ request: SearchRequest) {
     let conditions = ["1"] + documentConditions(request.filters, &parameters)
@@ -188,8 +219,8 @@ private struct PageRanking {
   }
 
   private mutating func addMatches(
-    from index: String, named name: String, expression: String, onlyInTitle: String, conditions: String, kind: Double,
-    wordingIndex: Int, missingWord: String = ""
+    from index: String, named name: String, expression: String, closeTogether: String?, onlyInTitle: String, conditions: String,
+    kind: Double, wordingIndex: Int, missingWord: String = ""
   ) {
     let weights = index == "text_search" ? "1.0,0.12,1.0,0.12,1.0" : "1.0,0.12"
     tables.append(
@@ -198,10 +229,14 @@ private struct PageRanking {
         SELECT rowid AS text_id, bm25(\(index),\(weights)) AS score
         FROM \(index) WHERE \(index) MATCH \(parameters.placeholder(expression)) \(conditions) \(filterCondition))
       """)
+    let wordsApart = closeTogether.map {
+      "\(Weight.wordsApart)*(text_id NOT IN (SELECT rowid FROM \(index) WHERE \(index) MATCH \(parameters.placeholder($0))))"
+    }
     // Scores are scaled by the best one, so matches of different wordings can be compared.
     matches.append(
       """
-      SELECT text_id, \(kind)+1-coalesce(score/(SELECT min(score) FROM \(name)),0) AS match_order,
+      SELECT text_id, \(kind)+\(Weight.withinKind)*(\(1 - Weight.wordsApart)*(1-coalesce(score/(SELECT min(score) FROM \(name)),0))
+          +\(wordsApart ?? "0")) AS match_order,
         \(wordingIndex) AS wording, \(parameters.placeholder(missingWord)) AS missing_word,
         text_id NOT IN (SELECT rowid FROM \(index) WHERE \(index) MATCH \(parameters.placeholder(onlyInTitle))) AS in_text
       FROM \(name)
@@ -222,10 +257,11 @@ private struct PageRanking {
     let terms = wording.keywords.map { searchTerm(for: [$0]) } + wording.phrases.map { searchTerm(for: $0) }
     addMatches(
       from: "text_search", named: "exact_\(index)", expression: terms.joined(separator: " AND "),
-      onlyInTitle: titleOnlyExpression(wording), conditions: referenceCondition(wording), kind: MatchKind.exactWords, wordingIndex: index)
+      closeTogether: closeTogetherExpression(wording), onlyInTitle: titleOnlyExpression(wording), conditions: referenceCondition(wording), kind: MatchKind.exactWords, wordingIndex: index)
     if wording.keywords.contains(where: isASCII) {
       addMatches(
         from: "stem_search", named: "forms_\(index)", expression: stemExpression(wording.keywords),
+        closeTogether: wording.keywords.count > 1 ? wordFormsCloseTogether(wording.keywords) : nil,
         onlyInTitle: titleOnlyStemExpression(wording.keywords),
         conditions: "AND +rowid NOT IN (SELECT text_id FROM exact_\(index)) " + phraseCondition(wording) + " "
           + referenceCondition(wording), kind: MatchKind.wordForms,
@@ -245,12 +281,21 @@ private struct PageRanking {
         from: usesStems ? "stem_search" : "text_search", named: "partial_\(index)_\(omitted)",
         expression: usesStems
           ? stemExpression(remaining) : remaining.map { searchTerm(for: [$0]) }.joined(separator: " AND "),
+        closeTogether: usesStems
+          ? wordFormsCloseTogether(remaining)
+          : closeTogetherExpression(Wording(references: [], phrases: [], keywords: remaining)),
         onlyInTitle: usesStems
           ? titleOnlyStemExpression(remaining)
           : titleOnlyExpression(Wording(references: [], phrases: [], keywords: remaining)),
         conditions: phraseCondition(wording) + " " + referenceCondition(wording), kind: MatchKind.partial,
         wordingIndex: index, missingWord: missingWord)
     }
+  }
+
+  /// Nil when there is nothing to stand close to.
+  private func closeTogetherExpression(_ wording: Wording) -> String? {
+    let parts = wording.keywords.map { [$0] } + wording.phrases
+    return parts.count > 1 ? closeTogether(parts) : nil
   }
 
   private func isASCII(_ word: String) -> Bool { word.unicodeScalars.allSatisfy(\.isASCII) }
@@ -282,22 +327,36 @@ private struct PageRanking {
       CREATE TEMP TABLE \(table) AS WITH \(tables.joined(separator: ",\n")),
       matched AS (\(matches.joined(separator: " UNION ALL "))),
       best AS MATERIALIZED (
-        SELECT text_id, min(match_order) AS match_order, wording, missing_word, sum(in_text)>0 AS in_text
+        SELECT text_id, min(match_order) AS match_order, wording, missing_word, sum(in_text)>0 AS in_text,
+          count(DISTINCT wording) AS wordings
         FROM matched GROUP BY text_id)
-      SELECT best.*, p.source_id, p.page, a.preference, min(a.preference*1000000+p.page) AS first_location
-      FROM best CROSS JOIN document_pages p ON p.text_id=best.text_id CROSS JOIN allowed a ON a.source_id=p.source_id
+      SELECT best.text_id, CASE WHEN t.is_reference_list=0 THEN \(agreedOrder) ELSE \(orderInReferenceList) END AS match_order,
+        wording, missing_word, in_text, p.source_id, p.page, a.preference, min(a.preference*1000000+p.page) AS first_location
+      FROM best CROSS JOIN page_texts t ON t.id=best.text_id CROSS JOIN document_pages p ON p.text_id=best.text_id
+        CROSS JOIN allowed a ON a.source_id=p.source_id
       GROUP BY best.text_id
       """, parameters.values)
   }
 
-  /// Call after `rankPages`.
+  /// Call after `rankPages`. SQLite fills the plain columns from the row with the only min() in the query,
+  /// so a book is shown by its best page with the words in the text, if there is one.
   func books(in store: Store) throws -> [RankedBook] {
-    try store.run(
+    let books = try store.run(
       """
-      SELECT source_id, text_id, page, min(match_order), wording, missing_word, in_text, sum(in_text)
-      FROM temp.\(table) GROUP BY source_id ORDER BY min(match_order), preference
+      WITH placed AS (
+        SELECT *, row_number() OVER (PARTITION BY source_id ORDER BY in_text DESC, match_order, page) AS place,
+          min(match_order) OVER (PARTITION BY source_id) AS best_order
+        FROM temp.\(table))
+      SELECT source_id, text_id, page, best_order, wording, missing_word, in_text, sum(in_text),
+        group_concat(match_order) FILTER (WHERE place<=\(strongPagesPerBook) AND in_text), min(place)
+      FROM placed GROUP BY source_id ORDER BY best_order, preference
       """
-    ).map { RankedBook(bestPage: RankedPage($0[0..<7]), matchingPages: Int($0[7]) ?? 0) }
+    ).map { row in
+      let page = RankedPage(row[0..<7])
+      let strongest = row[8].split(separator: ",").compactMap { Double($0) }.sorted()
+      return RankedBook(bestPage: page, matchingPages: Int(row[7]) ?? 0, order: bookOrder(best: page.order, strongest: strongest))
+    }
+    return inOrder(books, by: \.order)
   }
 
   /// Call after `rankPages`.
@@ -309,6 +368,24 @@ private struct PageRanking {
       """, [String(decoding: try JSONEncoder().encode(sourceIDs), as: UTF8.self)]
     ).map { RankedPage($0[0..<7]) }
   }
+}
+
+private func inOrder<Item>(_ items: [Item], by order: (Item) -> Double) -> [Item] {
+  items.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map(\.element)
+}
+
+/// A book stands where its best page does, moved up within that kind when further pages are strong too.
+/// Only a few pages count, so a long book gains nothing from many passing mentions.
+private func bookOrder(best: Double, strongest: [Double]) -> Double {
+  let kind = best.rounded(.down)
+  let furtherStrength = strongest.dropFirst().prefix(strongPagesPerBook - 1).reduce(0.0) { sum, order in
+    let isSameKind = order.rounded(.down) == kind
+    let isWordForm = kind == MatchKind.exactWords && order.rounded(.down) == MatchKind.wordForms
+    let strength = 1 - (order - order.rounded(.down))
+    return sum + (isSameKind ? strength : isWordForm ? strength / 2 : 0)
+  } / Double(strongPagesPerBook - 1)
+  return kind + Weight.withinKind
+    * ((1 - Weight.fewerStrongPages) * (best - kind) + Weight.fewerStrongPages * (1 - furtherStrength))
 }
 
 private let invalidCursor = LibraryError(.invalidToolRequest, "Invalid cursor.")
@@ -377,11 +454,7 @@ extension Store {
     return inOrder(ranked, by: \.order)
   }
 
-  private func inOrder<Item>(_ items: [Item], by order: (Item) -> Double) -> [Item] {
-    items.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map(\.element)
-  }
-
-  private func orderAfterTextMatches(_ order: Double) -> Double { MatchKind.onlyInRunningHeads + order / 2 }
+  private func orderAfterTextMatches(_ order: Double) -> Double { MatchKind.onlyInRunningHeads + order / MatchKind.onlyInRunningHeads }
 
   private func pagesCheckedPerBook(bookCount: Int) -> Int {
     max(minPagesCheckedPerBook, maxPagesCheckedForRunningHeads / max(bookCount, 1))
@@ -406,12 +479,14 @@ extension Store {
       adjusted.matchingPagesIsMinimum = pages.count > checkedPerBook
       if let best = textMatches.first {
         adjusted.bestPage = best
+        adjusted.order = bookOrder(best: best.order, strongest: textMatches.prefix(strongPagesPerBook).map(\.order))
       } else {
         adjusted.bestPage.order = orderAfterTextMatches(book.bestPage.order)
+        adjusted.order = adjusted.bestPage.order
       }
       return adjusted
     }
-    return inOrder(adjusted, by: \.bestPage.order)
+    return inOrder(adjusted, by: \.order)
   }
 
   private func runningHeads(ofBooks sourceIDs: [String], containingTermsOf request: SearchRequest) throws
@@ -488,7 +563,7 @@ extension Store {
     let otherLocations = locations.filter { $0.sourceID != cited.sourceID || $0.page != cited.page }
     var hit = Hit(
       sourceID: cited.sourceID, path: cited.path, title: cited.title, page: cited.page,
-      text: withPassage ? String(try passage(for: page, request).prefix(600)) : "", fileIdentity: cited.fileIdentity,
+      text: withPassage ? String(try passage(for: page, request).prefix(longestPassageCharacters)) : "", fileIdentity: cited.fileIdentity,
       warning: cited.warning)
     hit.publication = cited.publication
     hit.revision = revisionLabel(cited.documentSHA256)
@@ -535,22 +610,9 @@ extension Store {
     guard !wording.terms.isEmpty else {
       return excerpt(of: body, around: try citedReferences(onText: page.textID, request).first ?? "")
     }
-    let heads = try runningHeadLines(ofBook: page.sourceID)
-    guard heads.isEmpty else {
-      let text = textWithoutRunningHeads(body, heads: heads)
-      // A page made only of repeated lines still shows its text.
-      return excerpt(of: text.contains { !$0.isWhitespace } ? text : body, aroundAnyOf: wording.terms)
-    }
-    guard page.order < MatchKind.wordForms else { return excerpt(of: body, aroundAnyOf: wording.terms) }
-    let expression = (wording.keywords.map { searchTerm(for: [$0]) } + wording.phrases.map { searchTerm(for: $0) })
-      .joined(separator: " AND ")
-    let snippet = try run(
-      """
-      SELECT snippet(text_search,0,'','',' … ',52) FROM text_search
-      WHERE text_search MATCH ? AND rowid=CAST(? AS INTEGER)
-      """, [expression, page.textID]
-    ).first?.first ?? ""
-    return excerptShowingTerms(snippet: snippet, body: body, terms: wording.terms)
+    let text = textWithoutRunningHeads(body, heads: try runningHeadLines(ofBook: page.sourceID))
+    // A page made only of repeated lines still shows its text.
+    return excerpt(of: text.contains { !$0.isWhitespace } ? text : body, aroundAnyOf: wording.terms)
   }
 
   /// The first page of results has passages and further books; later ones continue the book list.

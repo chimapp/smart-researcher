@@ -117,7 +117,7 @@ def pilot_upgrade(lab):
     assert json.loads((lab.profile / "settings.json").read_text())["path"] == str(root)
     assert lab.driver("scan") == "1"
     assert len(lab.search("upgrade")["matches"]) == 1
-    assert query_count(lab, "pragma user_version") == 14
+    assert query_count(lab, "pragma user_version") == 15
     print("PASS: pilot 0.2 index upgraded by rebuilding for the same folder; helper waits for the app")
 
 
@@ -374,7 +374,7 @@ def word_forms_and_running_heads(lab):
         db.execute("alter table documents drop column copying_restricted")
         mark_as_version(db, 8)
     lab.driver("open")
-    assert query_count(lab, "pragma user_version") == 14
+    assert query_count(lab, "pragma user_version") == 15
     check()
     (lab.library / "Floods.pdf").unlink()
     lab.driver("scan")

@@ -87,7 +87,7 @@ let switchedOnPacksKey = "subject_packs"
 
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 14
+  static let schemaVersion = 15
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -113,6 +113,7 @@ final class Store {
     addTextFunction("folded_for_matching", foldedForMatching)
     addTextFunction("rejoined_words", rejoinedWords)
     addTextFunction("useful_character_count") { String(usefulCharacterCount($0)) }
+    addTextFunction("is_reference_list_or_index") { isReferenceListOrIndex($0) ? "1" : "0" }
     let version = Int(try run("PRAGMA user_version").first?.first ?? "") ?? 0
     let tableCount = try run("SELECT count(*) FROM sqlite_master").first?.first ?? "0"
     hasOutdatedSchema = version != Store.schemaVersion && tableCount != "0"
@@ -122,7 +123,7 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && (6...13).contains(version) {
+      if hasOutdatedSchema && (6...14).contains(version) {
         if version == 6 { try addPageRecognition() }
         if version <= 7 { try queueMisreadLetterPairs() }
         if version <= 8 { try addRunningHeads() }
@@ -130,7 +131,8 @@ final class Store {
         if version <= 10 { try separateCopyRestrictedPDFs() }
         if version <= 11 { try rereadCopyRestrictedPDFs() }
         if version <= 12 { try rebuildTextSearch() }
-        try addPublicationDetails()
+        if version <= 13 { try addPublicationDetails() }
+        try markReferenceLists()
         hasOutdatedSchema = false
         // Gives back the space of an older search table; without room to do so, new files use that space.
         if version <= 12 {
@@ -175,7 +177,8 @@ final class Store {
     try run(
       """
       CREATE TABLE IF NOT EXISTS page_texts(
-          id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, use_count INTEGER NOT NULL)
+          id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, use_count INTEGER NOT NULL,
+          is_reference_list INTEGER NOT NULL DEFAULT 0)
       """)
     try run(
       """
@@ -317,6 +320,19 @@ final class Store {
       for document in try run("SELECT source_id FROM documents WHERE page_count>0") {
         try updatePublicationDetails(of: document[0])
       }
+      try run("PRAGMA user_version=14")
+    }
+  }
+
+  /// Version 14 ranked reference lists and book indexes like any other page.
+  private func markReferenceLists() throws {
+    try transaction {
+      try run("ALTER TABLE page_texts ADD COLUMN is_reference_list INTEGER NOT NULL DEFAULT 0")
+      try run(
+        """
+        UPDATE page_texts SET is_reference_list=1 WHERE id IN (
+          SELECT rowid FROM text_search WHERE is_reference_list_or_index(body)='1')
+        """)
       try run("PRAGMA user_version=\(Store.schemaVersion)")
     }
   }

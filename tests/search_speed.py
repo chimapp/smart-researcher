@@ -41,7 +41,7 @@ def fill_index(lab):
     for (source_id,) in index.execute("select source_id from documents order by path").fetchall():
         texts = [(text_id + page, "\n".join([RUNNING_HEAD, *chooser.choices(paragraphs, k=2)])) for page in range(PAGES_PER_BOOK)]
         text_id += PAGES_PER_BOOK
-        index.executemany("insert into page_texts values(?,?,1)", [(row[0], f"synthetic {row[0]}") for row in texts])
+        index.executemany("insert into page_texts(id,sha256,use_count) values(?,?,1)", [(row[0], f"synthetic {row[0]}") for row in texts])
         index.executemany("insert into text_search(rowid,body,title_keywords,folded_body,folded_title) "
                           "values(?,?,'','','')", texts)
         index.executemany("insert into stem_search(rowid,body,title_keywords) values(?,?,'')", texts)

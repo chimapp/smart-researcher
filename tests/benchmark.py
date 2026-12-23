@@ -6,6 +6,7 @@ import tempfile
 import time
 
 from hardening import DRIVER, Lab
+from ranking import BOOK_INDEX, FILLER, FIRST_REFERENCES, FOOTNOTE_PAGE, LATER_REFERENCES, PROSE
 
 LIBRARY = {
     "History/Grain markets of a fictional port.pdf": ("Marta Ellison", [
@@ -58,7 +59,20 @@ LIBRARY = {
         "The opening word בְּרֵאשִׁית is discussed in these fictional notes.\nVowel points vary between editions.",
     ]),
     "Copies/Consensus protocols revisited copy.pdf": None,
+    "Sociology/Offices of the coast.pdf": ("Rolf Osterly-Fictus", [PROSE, FOOTNOTE_PAGE]),
+    "Sociology/Reading Brandvik.pdf": ("Alice Dunmere-Fictus", [
+        "Brandvik on bureaucracy is read here beside her critics.\n" + FILLER,
+        FIRST_REFERENCES, LATER_REFERENCES, BOOK_INDEX]),
 }
+
+# Pages that must come first: lists repeat the searched names more often than the pages that discuss them.
+FIRST_ANSWERS = [
+    ("discussion before lists", "Brandvik bureaucracy", {"folder": "Reading Brandvik"}, "Reading Brandvik.pdf", 1),
+    ("footnotes are not a list", "Brandvik bureaucracy", {}, "Offices of the coast.pdf", 2),
+    ("list is the answer", "Dunmere 1992 margins Quill", {"folder": "Reading Brandvik"}, "Reading Brandvik.pdf", 3),
+    ("index is the answer", "Quaymaster", {}, "Reading Brandvik.pdf", 4),
+    ("common word", "leader election and quorum", {}, "Consensus protocols revisited.pdf", 2),
+]
 
 KNOWN_ANSWERS = [
     ("history", "grain prices famine", {}, "Grain markets of a fictional port.pdf", 2),
@@ -139,6 +153,13 @@ def run(lab):
         assert not lab.search(query)["matches"], f"{query} alone should find nothing"
         matches = lab.search(query, other_wordings=other_wordings)["matches"][:5]
         assert (filename, page) in [(match["filename"], match["pdf_page"]) for match in matches], (query, matches)
+    misplaced = []
+    for category, query, filters, filename, page in FIRST_ANSWERS:
+        matches = lab.search(query, **filters)["matches"]
+        ranked = [(match["filename"], match["pdf_page"]) for match in matches if "missing_word" not in match]
+        if ranked[:1] != [(filename, page)]:
+            misplaced.append((category, ranked))
+    assert not misplaced, f"expected page not first: {misplaced}"
     no_answer_rows = []
     for category, query, filters in NO_ANSWERS:
         matches = lab.search(query, **filters)["matches"]
@@ -181,6 +202,7 @@ def main():
     assert all(row[3] == 0 for row in no_answer_rows), "a no-answer query returned matches"
     assert not provenance_failures, provenance_failures
     print(f"PASS: benchmark {found}/20 known answers in top five, "
+          f"{len(FIRST_ANSWERS)}/{len(FIRST_ANSWERS)} list and common-word cases first, "
           f"{len(WORDING_ANSWERS)}/{len(WORDING_ANSWERS)} found by another wording, 5/5 no-answer queries empty, excerpts traced")
 
 

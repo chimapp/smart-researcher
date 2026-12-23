@@ -63,7 +63,13 @@ def read_index(lab):
 
 
 def mark_as_version(index, version):
-    """Call last when a test turns an index back into an older one. Publication columns came with version 14."""
+    """Call last when a test turns an index back into an older one. Publication columns came with version 14,
+    marks for reference lists with version 15."""
+    if "is_reference_list" in [column[1] for column in index.execute("pragma table_info(page_texts)")]:
+        index.execute("alter table page_texts drop column is_reference_list")
+    if version >= 14:
+        index.execute(f"pragma user_version={version}")
+        return
     for column in ["publisher", "published_year", "first_published_year"]:
         index.execute(f"alter table documents drop column {column}")
     index.execute(f"pragma user_version={version}")

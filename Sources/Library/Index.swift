@@ -567,7 +567,9 @@ extension Store {
     if let existing = try run("SELECT id FROM page_texts WHERE sha256=?", [textHash]).first?.first {
       return (existing, true)
     }
-    try run("INSERT INTO page_texts(sha256,use_count) VALUES(?,0)", [textHash])
+    try run(
+      "INSERT INTO page_texts(sha256,use_count,is_reference_list) VALUES(?,0,CAST(? AS INTEGER))",
+      [textHash, isReferenceListOrIndex(text) ? "1" : "0"])
     let created = String(lastInsertedRowID)
     try run(
       """
