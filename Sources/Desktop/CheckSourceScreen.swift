@@ -5,7 +5,10 @@ struct CheckSourceScreen: View {
   let text: Localizer
   @Binding var query: String
   @Binding var pageNumber: String
+  /// Scrolls to a book in the list, or to the top when nil.
+  var scrollToBook: (String?) -> Void = { _ in }
 
+  private var search: SourceSearch { model.sourceSearch }
   private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var queryIsSourceID: Bool { trimmedQuery.count == 16 && trimmedQuery.allSatisfy(\.isHexDigit) }
   private var canFind: Bool {
@@ -21,23 +24,172 @@ struct CheckSourceScreen: View {
           Text(text("Page or section", "頁碼或段落")).foregroundStyle(.secondary)
           TextField("", text: $pageNumber).textFieldStyle(.roundedBorder).frame(width: 64)
         }
+        if search.isSearching { ProgressView().controlSize(.small) }
         Button(text("Find", "搜尋")) { model.find(trimmedQuery, page: Int(pageNumber) ?? 1) }
           .buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canFind)
       }.controlSize(.large)
       if !model.hasFolder {
         emptyState(icon: "folder", message: text("Choose your academic folder in Library first.", "請先在「資料庫」選擇學術資料夾。"))
-      } else if model.hasSearched && model.hits.isEmpty {
+      } else if search.foundNothing {
         emptyState(
           icon: "magnifyingglass",
-          message: text("Nothing found. Check the code and page number.", "找不到結果，請檢查來源編號和頁碼。"))
-      } else if model.hits.isEmpty {
+          message: queryIsSourceID
+            ? text("Nothing found. Check the code and page number.", "找不到結果，請檢查來源編號和頁碼。")
+            : text("Nothing found. Try fewer or different words.", "找不到結果，請減少字詞或換個說法。"))
+      } else if !search.hasSearched {
         emptyState(
           icon: "doc.text.magnifyingglass",
-          message: text("Paste the source code ChatGPT gave you to see the original page.",
-                        "貼上 ChatGPT 提供的來源編號，即可查看原始頁面。"))
+          message: text("Paste a source code from ChatGPT to see the original page,\nor type words to see which books mention them.",
+                        "貼上 ChatGPT 提供的來源編號，查看原始頁面；\n或輸入字詞，看看哪些書提到。"))
+      } else if let book = search.openedBook {
+        openedBook(book)
+      } else if let page = search.pages.first, search.books.isEmpty {
+        bookHeader(page, detail: page.author)
+        RowList(items: [page]) { hit in pageRow(hit, passage: AttributedString(String(hit.text.prefix(400))), lines: 4) }
+      } else {
+        bookList
       }
-      ForEach(model.hits) { hit in resultCard(hit) }
+      if search.skippedUnavailable {
+        Text(text("Some results are left out because their files can't be opened right now.",
+                  "部分結果的檔案目前無法開啟，因此沒有顯示。"))
+          .font(.callout).foregroundStyle(.secondary)
+      }
     }
+  }
+
+  private var bookTotal: String {
+    let full = search.matchingBooks
+    let partial = search.partialMatchBooks
+    if full == 0 {
+      return partial == 1
+        ? text("No book has every word. 1 book has all but one.", "沒有書包含所有字詞，有 1 本只缺一個。")
+        : text("No book has every word. \(partial) books have all but one.", "沒有書包含所有字詞，有 \(partial) 本只缺一個。")
+    }
+    let found = full == 1 ? text("1 book mentions this", "1 本書提到") : text("\(full) books mention this", "\(full) 本書提到")
+    return partial == 0 ? found : found + text(", \(partial) more with all but one word", "，另有 \(partial) 本只缺一個字詞")
+  }
+
+  @ViewBuilder private var bookList: some View {
+    HStack {
+      Text(bookTotal).font(.headline)
+      Spacer()
+      if search.books.count > 1 {
+        Picker(text("Sort", "排序"), selection: Binding(get: { search.bookOrder }, set: { model.sortBooks(by: $0) })) {
+          Text(text("Best match", "最相關")).tag(BookOrder.bestMatch)
+          Text(text("Most pages", "最多頁")).tag(BookOrder.mostPages)
+        }.fixedSize()
+      }
+    }
+    RowList(items: search.books) { book in bookRow(book).id(book.sourceID) }
+    if search.hasMoreBooks {
+      Button(text("Show More Books", "顯示更多書")) { model.showMoreBooks() }
+        .buttonStyle(SecondaryButtonStyle()).frame(maxWidth: .infinity)
+    }
+  }
+
+  /// A book found only by its title has no pages to list, so its row opens the file.
+  private func bookRow(_ book: Hit) -> some View {
+    let isTitleOnly = book.matchingPages == 0
+    return Button {
+      if isTitleOnly {
+        model.openInDefaultViewer(book)
+      } else {
+        model.openBook(book)
+        scrollToBook(nil)
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(book.title).font(.headline).lineLimit(1)
+          Text(book.author).font(.callout).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+          Spacer(minLength: 8)
+          rowAction(isTitleOnly ? openInViewerLabel(for: book, text) : mentionCount(book, text))
+        }
+        if isTitleOnly {
+          Text(text("Only the title or a heading mentions this", "只有書名或標題提到")).foregroundStyle(.secondary)
+        } else {
+          Text(highlightedPassage(book)).foregroundStyle(.secondary).lineLimit(2)
+        }
+        missingWordNote(book)
+      }
+    }
+    .buttonStyle(RowButtonStyle())
+  }
+
+  private func bookHeader(_ book: Hit, detail: String) -> some View {
+    HStack(spacing: 10) {
+      if search.canReturnToBooks {
+        Button {
+          model.closeBook()
+          scrollToBook(book.sourceID)
+        } label: {
+          Image(systemName: "chevron.left").font(.body.weight(.semibold)).frame(width: 14, height: 18)
+        }
+        .buttonStyle(SecondaryButtonStyle()).keyboardShortcut("[", modifiers: .command)
+        .help(text("Back to all books", "返回所有書")).accessibilityLabel(text("Back to all books", "返回所有書"))
+      }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(book.title).font(.headline).lineLimit(2)
+        if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+      }
+      Spacer(minLength: 8)
+      Button(openInViewerLabel(for: book, text)) { model.openInDefaultViewer(book) }
+        .buttonStyle(SecondaryButtonStyle()).help(findInOriginalHint(book, text))
+    }
+  }
+
+  @ViewBuilder private func openedBook(_ book: Hit) -> some View {
+    bookHeader(book, detail: [mentionTotal(book), book.author].filter { !$0.isEmpty }.joined(separator: " · "))
+    if !search.foundOnlyInTitle {
+      RowList(items: search.pages) { hit in pageRow(hit, passage: highlightedPassage(hit), lines: 2) }
+    }
+    if search.hasMorePages {
+      Button(book.format.hasFixedPages ? text("Show More Pages", "顯示更多頁") : text("Show More Sections", "顯示更多段落")) {
+        model.showMorePages()
+      }
+      .buttonStyle(SecondaryButtonStyle()).frame(maxWidth: .infinity)
+    }
+  }
+
+  private func pageRow(_ hit: Hit, passage: AttributedString, lines: Int) -> some View {
+    Button { model.showPreview(hit) } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
+        Text(locationLabel(hit, text)).font(.callout.weight(.medium)).monospacedDigit()
+          .frame(width: 84, alignment: .leading)
+        VStack(alignment: .leading, spacing: 3) {
+          if !hit.format.hasFixedPages && !hit.pageLabel.isEmpty {
+            Text(hit.pageLabel).font(.callout.weight(.medium)).lineLimit(1)
+          }
+          Text(passage).foregroundStyle(.secondary).lineLimit(lines)
+          missingWordNote(hit)
+        }
+        Spacer(minLength: 8)
+        rowAction(text("View", "查看"))
+      }
+    }
+    .buttonStyle(RowButtonStyle())
+    .accessibilityHint(hit.format.hasFixedPages ? text("Shows the page", "顯示頁面") : text("Shows the section", "顯示段落"))
+  }
+
+  private func rowAction(_ label: String) -> some View {
+    HStack(spacing: 4) {
+      Text(label).font(.callout.weight(.medium))
+      Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+    }.foregroundStyle(Palette.accent).fixedSize()
+  }
+
+  /// About two lines around the searched words, which are shown in bold.
+  private func highlightedPassage(_ hit: Hit) -> AttributedString {
+    highlighted(shortened(hit.text, toBytes: 210, around: search.searchedWords), words: search.searchedWords)
+  }
+
+  private func mentionTotal(_ book: Hit) -> String {
+    let count = search.matchingPages
+    if count == 0 { return text("Only the title or a heading mentions this", "只有書名或標題提到") }
+    if book.format.hasFixedPages {
+      return count == 1 ? text("1 page mentions this", "1 頁提到") : text("\(count) pages mention this", "\(count) 頁提到")
+    }
+    return count == 1 ? text("1 section mentions this", "1 段提到") : text("\(count) sections mention this", "\(count) 段提到")
   }
 
   private func emptyState(icon: String, message: String) -> some View {
@@ -47,26 +199,22 @@ struct CheckSourceScreen: View {
     }.frame(maxWidth: .infinity).padding(.vertical, 48)
   }
 
-  private func resultCard(_ hit: Hit) -> some View {
-    Card {
-      HStack(alignment: .firstTextBaseline) {
-        Text(hit.title).font(.headline).lineLimit(2)
-        Spacer()
-        Text(locationLabel(hit, text))
-          .font(.callout.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 3)
-          .background(Palette.accent.opacity(0.12), in: Capsule()).foregroundStyle(Palette.accent)
-      }
-      Text(String(hit.text.prefix(400))).lineLimit(4).foregroundStyle(.secondary).textSelection(.enabled)
-      HStack {
-        Button(hit.format.hasFixedPages ? text("View Page", "查看頁面") : text("View Section", "查看段落")) {
-          model.showPreview(hit)
-        }.buttonStyle(PrimaryButtonStyle())
-        Button(openInViewerLabel(for: hit, text)) { model.openInDefaultViewer(hit) }
-          .buttonStyle(SecondaryButtonStyle())
-          .help(findInOriginalHint(hit, text))
-      }
+  @ViewBuilder private func missingWordNote(_ hit: Hit) -> some View {
+    if !hit.missingWord.isEmpty {
+      Text(text("Without “\(hit.missingWord)”", "沒有「\(hit.missingWord)」")).font(.callout).foregroundStyle(.secondary)
     }
   }
+}
+
+/// How often a listed book mentions the search.
+func mentionCount(_ book: Hit, _ text: Localizer) -> String {
+  let count = book.matchingPages ?? 0
+  if count == 0 { return text("Title only", "只有書名") }
+  let atLeast = book.matchingPagesIsMinimum ? "+" : ""
+  if book.format.hasFixedPages {
+    return count == 1 && atLeast.isEmpty ? text("1 page", "1 頁") : text("\(count)\(atLeast) pages", "\(count)\(atLeast) 頁")
+  }
+  return count == 1 && atLeast.isEmpty ? text("1 section", "1 段") : text("\(count)\(atLeast) sections", "\(count)\(atLeast) 段")
 }
 
 @MainActor func openInViewerLabel(for hit: Hit, _ text: Localizer) -> String {

@@ -8,7 +8,7 @@ import tempfile
 import subprocess
 import unicodedata
 
-from hardening import DRIVER, ROOT, Lab, write_pdf
+from hardening import DRIVER, ROOT, Lab, read_index, write_pdf
 
 BOOK = ["Fictional front matter of the lamp study.",
         "The lamp of the sanctuary burns through the night watch.",
@@ -22,7 +22,7 @@ ATLAS = [f"Atlas of Silent Rivers\n{text}\nPage {number}" for number, text in en
 
 
 def query_count(lab, sql):
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         return db.execute(sql).fetchone()[0]
 
 
@@ -52,14 +52,14 @@ def duplicate_texts(lab):
     chapter = lab.search("chapter")["matches"][0]
     assert chapter["filename"] == "Lamp chapter.pdf"
     assert lab.invoke("read_passage", source_id=chapter["source_id"], page=1)["text"] == BOOK[1]
-    assert lab.invoke("verify_quote", source_id=chapter["source_id"], text="night watch")["pdf_pages"] == [1]
+    assert lab.check_quote(source_id=chapter["source_id"], text="night watch")["pdf_pages"] == [1]
     original = lab.library / "01 Books/Lamp Study.pdf"
     os.chmod(original, 0)
     try:
         fallback = lab.search("lamp sanctuary")
         assert fallback["matches"][0]["filename"] in {
             "Lamp Study copy.pdf", "Lamp Study resaved.pdf", "Lamp chapter.pdf"}, fallback
-        assert not fallback["unavailable_hits"]
+        assert "unavailable_hits" not in fallback
     finally:
         os.chmod(original, 0o644)
     for name in ["Copies/Lamp Study copy.pdf", "03 Chapters/Lamp chapter.pdf"]:
@@ -117,7 +117,7 @@ def pilot_upgrade(lab):
     assert json.loads((lab.profile / "settings.json").read_text())["path"] == str(root)
     assert lab.driver("scan") == "1"
     assert len(lab.search("upgrade")["matches"]) == 1
-    assert query_count(lab, "pragma user_version") == 11
+    assert query_count(lab, "pragma user_version") == 12
     print("PASS: pilot 0.2 index upgraded by rebuilding for the same folder; helper waits for the app")
 
 
@@ -166,7 +166,7 @@ def quote_matching(lab):
     source_id = lab.source_ids("prophet")[0]
 
     def check(quote):
-        return lab.invoke("verify_quote", source_id=source_id, text=quote)
+        return lab.check_quote(source_id=source_id, text=quote)
 
     exact = check("\u201cThey shall mount up with wings as eagles.\u201d")
     assert exact["match"] == "exact" and exact["exact_match"] and exact["pdf_pages"] == [1], exact
@@ -301,10 +301,10 @@ def filters_and_phrases(lab):
     lab.choose_and_scan()
 
     broad = lab.search("lament")
-    assert len(broad["matches"]) == 6 and broad["more_results"], broad["more_results"]
+    assert len(broad["matches"]) == 6 and broad["matching_books"] == 11, broad
     narrow = lab.search("lament", author="zoe ficticia")
     assert [match["filename"] for match in narrow["matches"]] == ["Lament commentary.pdf"] * 2, narrow
-    assert not narrow["more_results"]
+    assert narrow["matching_books"] == 1 and narrow["matches"][0]["matching_pages"] == 2, narrow
     assert narrow["matches"][0]["unverified_author"] == "Zo\u00eb Fict\u00edcia"
     by_filename = lab.search("lament", author="Collected")
     assert [match["filename"] for match in by_filename["matches"]] == ["Collected essays.pdf"]
@@ -318,7 +318,7 @@ def filters_and_phrases(lab):
 
     by_reference = lab.search("lament", reference="10.5555/none")
     assert by_reference["matches"] == [] and by_reference["reference_filter"] == ["DOI 10.5555/none"]
-    print("PASS: author filter on unverified metadata, title or filename; exact phrases; more_results; reference filter")
+    print("PASS: author filter on unverified metadata, title or filename; exact phrases; book totals; reference filter")
 
 
 def folded_scripts(lab):
@@ -344,7 +344,7 @@ def folded_scripts(lab):
         assert [match["filename"] for match in matches] == ["Notes.pdf"], query
     greek = lab.search("\u03bb\u03bf\u03b3\u03bf\u03c2")["matches"][0]["excerpt"]
     assert "\u03bb\u03cc\u03b3\u03bf\u03c2" in greek, greek
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         folded = dict(db.execute(
             "select d.path, t.folded_body != '' from documents d join document_pages p on p.source_id=d.source_id "
             "join text_search t on t.rowid=p.text_id").fetchall())
@@ -374,7 +374,7 @@ def word_forms_and_running_heads(lab):
         db.execute("alter table documents drop column copying_restricted")
         db.execute("pragma user_version=8")
     lab.driver("open")
-    assert query_count(lab, "pragma user_version") == 11
+    assert query_count(lab, "pragma user_version") == 12
     check()
     (lab.library / "Floods.pdf").unlink()
     lab.driver("scan")

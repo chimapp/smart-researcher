@@ -23,11 +23,18 @@ enum ShotSettings {
   static var checkQuery = "7F1EE0CFDA054F58"
 }
 
-func sampleHit(_ title: String, page: Int, text: String, format: String = "pdf", chapter: String = "") -> Hit {
+func sampleHit(
+  _ title: String, page: Int, text: String, format: String = "pdf", chapter: String = "", author: String = "",
+  matchingPages: Int? = nil, missingWord: String = ""
+) -> Hit {
   var hit = Hit(
-    sourceID: "7F1EE0CFDA054F58", path: "Shelf/\(title).\(format)", title: title, page: page, text: text,
+    sourceID: String(title.utf8.reduce(UInt64(5381)) { $0 &* 33 &+ UInt64($1) }, radix: 16, uppercase: true),
+    path: "Shelf/\(title).\(format)", title: title, page: page, text: text,
     fileIdentity: "", warning: "")
   hit.pageLabel = chapter
+  hit.author = author
+  hit.matchingPages = matchingPages
+  hit.missingWord = missingWord
   return hit
 }
 
@@ -152,19 +159,65 @@ func run() async throws {
   model.problem = nil
 
   try window("09-check-source-empty", section: .checkSource)
-  model.hits = [
-    sampleHit(
-      "A Fictional Study of River Deltas", page: 42,
-      text:
-        "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read."
-    ),
+  let deltas = sampleHit(
+    "A Fictional Study of River Deltas", page: 42,
+    text:
+      "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read.",
+    author: "Ines Varga", matchingPages: 23)
+  model.sourceSearch.hasSearched = true
+  model.sourceSearch.pages = [deltas]
+  try window("10-check-source-code", section: .checkSource)
+
+  ShotSettings.checkQuery = "delta front sediment"
+  model.sourceSearch.searchedWords = ["delta", "front", "sediment"]
+  model.sourceSearch.matchingBooks = 14
+  model.sourceSearch.hasMoreBooks = true
+  model.sourceSearch.pages = []
+  model.sourceSearch.books = [
+    deltas,
     sampleHit(
       "Silence and the Novel (edited volume)", page: 17,
       text: "Chapter 3 by Ines Varga. Silence in letters becomes a form of resistance for the narrator.",
-      format: "epub", chapter: "Chapter 3: Letters"),
+      format: "epub", chapter: "Chapter 3: Letters", matchingPages: 1),
+    sampleHit(
+      "Coastal Landforms: An Invented Reader", page: 118,
+      text: "Where the delta front meets open water, fine silt settles in layers that record each flood season.",
+      author: "Omar Fabricado", matchingPages: 4),
+    sampleHit("Delta Front Sediment: A Bibliography", page: 1, text: "", author: "Lena Fictor", matchingPages: 0),
   ]
-  model.hasSearched = true
-  try window("10-check-source-results", section: .checkSource)
+  try window("11-check-source-books", section: .checkSource, height: 760)
+  try window("11-check-source-books-zh", chinese: true, section: .checkSource, height: 760)
+
+  model.sourceSearch.openedBook = deltas
+  model.sourceSearch.matchingPages = 23
+  model.sourceSearch.hasMorePages = true
+  model.sourceSearch.pages = [
+    deltas,
+    sampleHit(
+      "A Fictional Study of River Deltas", page: 87,
+      text: "By late summer the delta front has moved seaward, and the older sediment sinks under its own weight."),
+  ]
+  try window("12-check-source-pages", section: .checkSource)
+  try window("12-check-source-pages-zh", chinese: true, section: .checkSource)
+
+  model.sourceSearch = SourceSearch()
+  model.sourceSearch.hasSearched = true
+  model.sourceSearch.partialMatchBooks = 1
+  model.sourceSearch.books = [
+    sampleHit(
+      "Coastal Landforms: An Invented Reader", page: 118,
+      text: "Where the delta front meets open water, fine silt settles in layers that record each flood season.",
+      matchingPages: 4, missingWord: "sediment")
+  ]
+  try window("12-check-source-partial", section: .checkSource)
+  try window("12-check-source-partial-zh", chinese: true, section: .checkSource)
+  model.sourceSearch = SourceSearch()
+  model.sourceSearch.hasSearched = true
+  model.sourceSearch.openedBook = sampleHit("Delta Front Sediment: A Bibliography", page: 1, text: "", author: "Lena Fictor")
+  try window("12-check-source-title-only", section: .checkSource)
+  model.sourceSearch = SourceSearch()
+  model.sourceSearch.hasSearched = true
+  try window("13-check-source-nothing", section: .checkSource)
   print("Rendered screens to \(output.path)")
 }
 
@@ -188,22 +241,24 @@ func renderSiteScreens(
   model.lastToolRequest = morning
   // Researchers type a few words from ChatGPT's answer, so the shot shows a word search.
   ShotSettings.checkQuery = "delta front"
-  model.hits = [
+  model.sourceSearch.matchingBooks = 2
+  model.sourceSearch.searchedWords = ["delta", "front"]
+  model.sourceSearch.books = [
     sampleHit(
       "A Fictional Study of River Deltas", page: 42,
       text:
-        "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read."
-    ),
+        "Sediment builds the delta front each spring. The same pattern returns in later chapters and shapes how the coastline is read.",
+      author: "Ines Varga", matchingPages: 23),
     sampleHit(
       "Coastal Landforms: An Invented Reader", page: 118,
-      text: "Where the delta front meets open water, fine silt settles in layers that record each flood season."
-    ),
+      text: "Where the delta front meets open water, fine silt settles in layers that record each flood season.",
+      author: "Omar Fabricado", matchingPages: 4),
   ]
-  model.hasSearched = true
+  model.sourceSearch.hasSearched = true
   for (suffix, chinese) in [("en", false), ("zh", true)] {
     try window("library-" + suffix, chinese, .library, 400, false)
     try window("connect-" + suffix, chinese, .connect, 790, false)
-    try window("check-" + suffix, chinese, .checkSource, 530, false)
+    try window("check-" + suffix, chinese, .checkSource, 592, false)
   }
 }
 

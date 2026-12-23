@@ -43,6 +43,8 @@ struct FolderChoice {
 /// Below this, the folder dialog warns that reading may stop for lack of space.
 private let lowFreeSpaceBytes: Int64 = 5_000_000_000
 
+private let topOfWindow = "top"
+
 struct MainWindow: View {
   @ObservedObject var model: LibraryModel
   @Binding var useChinese: Bool
@@ -56,26 +58,31 @@ struct MainWindow: View {
     VStack(spacing: 0) {
       header
       Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          if let problem = model.problem {
-            ProblemBanner(problem: problem, text: text) { model.problem = nil }
+      ScrollViewReader { scrolling in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            if let problem = model.problem {
+              ProblemBanner(problem: problem, text: text) { model.problem = nil }
+            }
+            switch state.section {
+            case .library:
+              LibraryScreen(
+                model: model, text: text, chooseFolder: { state.chooseFolder(for: model, text) },
+                removeFolder: { state.confirmingRemoval = true }, showsAdvancedOptions: $state.showsAdvancedOptions)
+            case .connect:
+              ConnectScreen(model: model, text: text)
+            case .checkSource:
+              CheckSourceScreen(model: model, text: text, query: $state.query, pageNumber: $state.pageNumber) { sourceID in
+                // The list is rebuilt first, so the position exists by the time it is scrolled to.
+                DispatchQueue.main.async { scrolling.scrollTo(sourceID ?? topOfWindow, anchor: sourceID == nil ? .top : .center) }
+              }
+            }
           }
-          switch state.section {
-          case .library:
-            LibraryScreen(
-              model: model, text: text, chooseFolder: { state.chooseFolder(for: model, text) },
-              removeFolder: { state.confirmingRemoval = true }, showsAdvancedOptions: $state.showsAdvancedOptions)
-          case .connect:
-            ConnectScreen(model: model, text: text)
-          case .checkSource:
-            CheckSourceScreen(model: model, text: text, query: $state.query, pageNumber: $state.pageNumber)
-          }
+          .frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
+          .padding(28).id(topOfWindow)
         }
-        .frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
-        .padding(28)
+        .background(Palette.page)
       }
-      .background(Palette.page)
     }
     .tint(Palette.accent)
     .modifier(Confirmations(model: model, state: state, text: text, folderName: folderName))

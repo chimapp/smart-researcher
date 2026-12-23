@@ -24,6 +24,39 @@ struct Card<Content: View>: View {
   }
 }
 
+/// Compact rows in one card, for lists that can be long.
+struct RowList<Item: Identifiable, Row: View>: View {
+  let items: [Item]
+  @ViewBuilder let row: (Item) -> Row
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(Array(items.enumerated()), id: \.element.id) { position, item in
+        if position > 0 { Divider().padding(.leading, 14) }
+        row(item)
+      }
+    }
+    .background(Palette.card)
+    .clipShape(RoundedRectangle(cornerRadius: 12))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)))
+  }
+}
+
+struct RowButtonStyle: ButtonStyle {
+  @State private var isHovered = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .multilineTextAlignment(.leading)
+      .padding(.horizontal, 14).padding(.vertical, 9)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.primary.opacity(configuration.isPressed ? 0.09 : isHovered ? 0.04 : 0))
+      .contentShape(Rectangle())
+      .onHover { isHovered = $0 }
+      .modifier(KeyboardFocusRing(cornerRadius: 0, isInside: true))
+  }
+}
+
 struct StepRow<Action: View>: View {
   let number: Int
   let title: String
@@ -88,12 +121,14 @@ func plainReason(for warning: String, _ text: Localizer) -> String {
 private struct KeyboardFocusRing: ViewModifier {
   @Environment(\.isFocused) private var isFocused
   var cornerRadius: CGFloat
+  /// For rows inside a clipped list, where a ring around the outside would be cut off.
+  var isInside = false
 
   func body(content: Content) -> some View {
     content.overlay(
       RoundedRectangle(cornerRadius: cornerRadius + 3)
         .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
-        .padding(-3)
+        .padding(isInside ? 2 : -3)
         .opacity(isFocused ? 1 : 0))
   }
 }

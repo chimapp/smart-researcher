@@ -83,6 +83,13 @@ KNOWN_ANSWERS = [
     ("psychology", "working memory load", {}, "Working memory load.pdf", 1),
 ]
 
+# The query's own words are not in the library; only an alternative wording finds the page.
+WORDING_ANSWERS = [
+    ("food shortage", ["famine winter", "dearth"], "Grain markets of a fictional port.pdf", 2),
+    ("reluctance immunisation", ["vaccine hesitancy", "vaccine refusal"], "Vaccine hesitancy survey.pdf", 1),
+    ("urban loneliness", ["孤獨感"], "現代詩歌研究.pdf", 1),
+]
+
 NO_ANSWERS = [
     ("absent topic", "quantum chromodynamics", {}),
     ("absent topic", "medieval falconry", {}),
@@ -128,6 +135,10 @@ def run(lab):
             checked_excerpts += 1
             if "printed_page" in match or not excerpt_is_from_page(lab, match):
                 provenance_failures.append((query, match["filename"], match["pdf_page"]))
+    for query, other_wordings, filename, page in WORDING_ANSWERS:
+        assert not lab.search(query)["matches"], f"{query} alone should find nothing"
+        matches = lab.search(query, other_wordings=other_wordings)["matches"][:5]
+        assert (filename, page) in [(match["filename"], match["pdf_page"]) for match in matches], (query, matches)
     no_answer_rows = []
     for category, query, filters in NO_ANSWERS:
         matches = lab.search(query, **filters)["matches"]
@@ -169,7 +180,8 @@ def main():
     assert found >= 18, f"only {found} of 20 known answers in the top five"
     assert all(row[3] == 0 for row in no_answer_rows), "a no-answer query returned matches"
     assert not provenance_failures, provenance_failures
-    print(f"PASS: benchmark {found}/20 known answers in top five, 5/5 no-answer queries empty, excerpts traced")
+    print(f"PASS: benchmark {found}/20 known answers in top five, "
+          f"{len(WORDING_ANSWERS)}/{len(WORDING_ANSWERS)} found by another wording, 5/5 no-answer queries empty, excerpts traced")
 
 
 if __name__ == "__main__":

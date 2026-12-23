@@ -21,19 +21,19 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 - **First run.** English and Traditional Chinese. Choose one folder; the app shows the file count, online-only items, time and free space, and asks before any work over a minute. Reading runs in the background with a progress bar.
 - **Pause.** A pause stops reading at once and lasts until **Continue**. Checking for new files works during reading and during a pause. Changing or removing the folder needs a pause first.
 - **Connection.** **Copy** buttons fill in what ChatGPT asks for: the absolute helper path, with no wrapper, arguments or version number, so updates keep it valid. **Test Connection** starts the helper and lists its tools; ChatGPT's last search is shown separately.
-- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. **Check a Source** opens the cited page or section and the original file.
+- **Daily use.** Ask, follow up and revise in ChatGPT with natural prompts. The app window is optional. **Check a Source** opens the cited page or section and the original file. Typed words list the books that mention them, then the pages of the chosen book.
 - **Help.** Files that cannot be read are listed with the reason. Problems show plain words, a next step and an [error code](error-codes.md), never a stack trace.
 
 ## Tools and evidence
 
 | Read-only tool | Returns | Bounds |
 |---|---|---|
-| `search_library` | Ranked passages with short source IDs, folder, title and pages or sections; folder, author and reference filters | 6 hits across distinct works where possible, 600 characters each |
+| `search_library` | The number of matching books, passages from the best ones with short source IDs, titles and pages or sections, then further books by name; several wordings in one call; one-book, folder, author and reference filters | 4,500 bytes: 6 passages of up to 400 bytes, then up to 10 books. The cursor continues to the last book |
 | `read_passage` | Text with page or section boundaries, revision and extraction warnings | 6,000 characters with a continuation marker; adjoining pages on request |
-| `verify_quote` | Exact, normalized, recognized, multiple, unavailable or no match, with surrounding text | One document revision. Never certifies interpretation. |
+| `verify_quote` | Exact, normalized, recognized, multiple, unavailable or no match, with surrounding text | 10 quotes and 6,000 bytes; quotes that do not fit are named as not checked. Never certifies interpretation. |
 
 - Use strict input schemas, size caps and timeouts. Validate IDs and access on every request. No file paths, SQL or write tools. A model may ignore instructions, so test real behavior.
-- Return searchable-file counts, exclusions, stale state and truncation, so an incomplete search differs from a genuine empty result.
+- Return searchable-file counts, exclusions, stale state and truncation, so an incomplete search differs from a genuine empty result. Leave out what is normal: every byte returned uses the researcher's ChatGPT allowance. Limits count UTF-8 bytes, which track tokens across languages better than characters.
 - Label the PDF page and the printed page separately. Never infer printed numbers from an offset, label or filename.
 - Attribute a chapter to its own author, not the volume editor. Keep primary text, a scholar's interpretation and the student's proposal apart.
 
@@ -42,6 +42,10 @@ macOS 14 or later on Apple silicon. Local search does not add ChatGPT allowance.
 **Scanned pages.** PDF pages without usable text (empty, under 20 characters, or mostly private-use or replacement characters) are read from their image with Apple's on-device recognition after the text pass, at about 0.4 seconds a page on an M1. Each is read as Chinese with English, and again as English when no Han characters appear. Results are stored per page and file fingerprint, so no page is read twice. Such text is marked `recognized_from_scan`, and a quote found only there is `recognized`, never `exact`. Greek and Hebrew scans are not recognized.
 
 **Misread letter pairs.** Some fonts map a pair such as "ti" to an unrelated character, so "Continuity" is stored as "ConXnuity". A page with a capital or digit between lowercase letters is also read from its image. A word is replaced only when exactly one recognized word fits it; names such as GitHub stay.
+
+**Books first.** Every matching page is scored once, grouped by book and ordered by each book's best page, so one book cannot hide others and the order stays the same from page to page while no files are being read. A book's page count leaves out matches only in its title or a running head. Text shared by several files counts for one of them.
+
+**Several wordings and partial matches.** Search matches words, not meaning, so ChatGPT sends synonyms and translations in the same call. Scores are scaled by each wording's best and merged. When fewer than six books have every word, searches of three to eight words also show pages missing one, last and with that word named. Quoted phrases always have to match.
 
 **Ranking.** A separate Porter-stem index finds other English word forms after exact ones, because stemming joins unrelated words such as general and generate. Quoted phrases stay exact. A line repeated at the edge of at least a quarter of a PDF's pages (five at least), or anywhere on half of them, is a running head: matches only there rank last, and excerpts omit it. Reading and quote checking keep the page text verbatim.
 

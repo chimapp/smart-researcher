@@ -184,15 +184,15 @@ final class LibraryModel: ObservableObject {
   @Published var problem: LibraryError?
   @Published var lastToolRequest: Date?
   @Published var connectorCheck: ConnectorCheck?
-  @Published var hits: [Hit] = []
-  @Published var hasSearched = false
+  @Published var sourceSearch = SourceSearch()
   @Published var preview: Preview?
   private var activeScan: ScanCancellation?
   var nextScan = Date.distantPast
   private var filesApproved = false
   /// Pages read from their image are approved on their own: how many is known only after the files are read.
   private var pagesApproved = false
-  private var latestRequest = UUID()
+  /// Results of an earlier search or sort that arrive late are dropped.
+  var latestRequest = UUID()
   private let reader: URL
   var hasFolder: Bool { !folderPath.isEmpty }
   var hasFilesNotDownloaded: Bool {
@@ -497,8 +497,7 @@ final class LibraryModel: ObservableObject {
 
   private func clearResults() {
     problem = nil
-    hits = []
-    hasSearched = false
+    sourceSearch = SourceSearch()
     preview = nil
     latestRequest = UUID()
   }
@@ -689,30 +688,6 @@ final class LibraryModel: ObservableObject {
     outcomeDismissal = Task {
       try? await Task.sleep(nanoseconds: UInt64(outcomeDisplaySeconds * 1_000_000_000))
       if !Task.isCancelled { checkOutcome = nil }
-    }
-  }
-
-  func find(_ query: String, page: Int) {
-    let request = UUID()
-    latestRequest = request
-    hasSearched = false
-    hits = []
-    problem = nil
-    Task {
-      do {
-        let results = try await Task.detached {
-          let store = try Store()
-          if query.count == 16 && query.allSatisfy(\.isHexDigit) {
-            return [try store.page(query, page)]
-          }
-          return try store.search(query).hits
-        }.value
-        guard latestRequest == request else { return }
-        hits = results
-        hasSearched = true
-      } catch {
-        if latestRequest == request { report(error) }
-      }
     }
   }
 

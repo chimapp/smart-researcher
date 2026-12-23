@@ -48,11 +48,23 @@ func foldedIfNeeded(_ text: String) -> String {
   needsFolding(text) ? foldedForSearch(text) : ""
 }
 
+enum SearchedPart {
+  case textAndTitle, text, title
+
+  fileprivate var columns: (asWritten: String, folded: String) {
+    switch self {
+    case .textAndTitle: ("body title_keywords", "folded_body folded_title")
+    case .text: ("body", "folded_body")
+    case .title: ("title_keywords", "folded_title")
+    }
+  }
+}
+
 /// An FTS5 query term matching the words as written or in folded form.
-func searchTerm(for words: [String]) -> String {
+func searchTerm(for words: [String], in part: SearchedPart = .textAndTitle) -> String {
   let quoted = "\"" + words.joined(separator: " ") + "\""
   let folded = foldedForSearch(words.joined(separator: " "))
     .split(separator: " ").joined(separator: " ")
   let foldedQuoted = "\"" + folded + "\""
-  return "({body title_keywords}: \(quoted) OR {folded_body folded_title}: \(foldedQuoted))"
+  return "({\(part.columns.asWritten)}: \(quoted) OR {\(part.columns.folded)}: \(foldedQuoted))"
 }

@@ -58,8 +58,8 @@ site-screens: .build/bin/screens
 	cp .build/bin/screens "$(SITE_SCREENS_APP)/Contents/MacOS/screens"
 	SR_TEST_HOME="$(CURDIR)/.build/site-screens/profile" "$(SITE_SCREENS_APP)/Contents/MacOS/screens" site/screens --site
 
-.build/bin/mcp: $(LIB) Sources/MCP/main.swift Makefile | .build/bin
-	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/Retrieval.swift Sources/Library/QuoteMatching.swift Sources/Library/SearchFolding.swift Sources/Library/SubjectPacks.swift Sources/Library/ChapterAndVerse.swift Sources/Library/BiblePack.swift Sources/Library/IdentifierPack.swift Sources/MCP/main.swift -o $@
+.build/bin/mcp: $(LIB) $(wildcard Sources/MCP/*.swift) Makefile | .build/bin
+	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/Retrieval.swift Sources/Library/SearchQuery.swift Sources/Library/BookSearch.swift Sources/Library/Excerpts.swift Sources/Library/QuoteMatching.swift Sources/Library/SearchFolding.swift Sources/Library/SubjectPacks.swift Sources/Library/ChapterAndVerse.swift Sources/Library/BiblePack.swift Sources/Library/IdentifierPack.swift Sources/MCP/*.swift -o $@
 
 .build/bin/reader: Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift Makefile | .build/bin
 	xcrun swiftc $(FLAGS) Sources/Library/Errors.swift Sources/Library/Store.swift Sources/Library/LetterPairs.swift Sources/Library/RunningHeads.swift Sources/Library/SearchFolding.swift Sources/Worker/main.swift -o $@
@@ -106,6 +106,8 @@ app-test: app .build/bin/driver .build/bin/model-test
 	python3 tests/formats.py
 	python3 tests/scanned.py
 	python3 tests/search_quality.py && python3 tests/benchmark.py
+	python3 tests/book_search.py
+	python3 tests/search_speed.py
 
 verify: doctor check desktop-test package-test .build/bin/driver .build/bin/model-test
 	python3 tests/library.py --desktop
@@ -139,8 +141,8 @@ dmg: app $(DMG_TOOLS)/bin/dmgbuild packaging/dmg/settings.py packaging/dmg/backg
 	rm -f dist/Smart-Researcher.dmg
 	$(DMG_TOOLS)/bin/dmgbuild -s packaging/dmg/settings.py -D app="dist/Smart Researcher.app" "Smart Researcher" dist/Smart-Researcher.dmg
 
-.build/bin/model-test: $(LIB) Sources/Desktop/LibraryModel.swift tests/AppModel/Trial.swift Makefile | .build/bin
-	xcrun swiftc $(FLAGS) -parse-as-library $(LIB) Sources/Desktop/LibraryModel.swift tests/AppModel/Trial.swift -o $@
+.build/bin/model-test: $(LIB) Sources/Desktop/LibraryModel.swift Sources/Desktop/SourceSearch.swift tests/AppModel/Trial.swift Makefile | .build/bin
+	xcrun swiftc $(FLAGS) -parse-as-library $(LIB) Sources/Desktop/LibraryModel.swift Sources/Desktop/SourceSearch.swift tests/AppModel/Trial.swift -o $@
 
 .PHONY: doctor status check ci package-test release-check git-link demo
 doctor:

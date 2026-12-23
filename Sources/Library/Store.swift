@@ -90,7 +90,7 @@ let readsCopyRestrictedKey = "reads_copy_restricted"
 
 final class Store {
   typealias Row = [String]
-  static let schemaVersion = 11
+  static let schemaVersion = 12
 
   private let connection: OpaquePointer
   private(set) var hasOutdatedSchema = false
@@ -122,12 +122,13 @@ final class Store {
     if writable {
       try run("PRAGMA journal_mode=WAL")
       try run("PRAGMA secure_delete=ON")
-      if hasOutdatedSchema && (6...10).contains(version) {
+      if hasOutdatedSchema && (6...11).contains(version) {
         if version == 6 { try addPageRecognition() }
         if version <= 7 { try queueMisreadLetterPairs() }
         if version <= 8 { try addWordFormsAndRunningHeads() }
         if version <= 9 { try rereadLargeFiles() }
-        try separateCopyRestrictedPDFs()
+        if version <= 10 { try separateCopyRestrictedPDFs() }
+        try storeWordFormPositions()
       }
       if !hasOutdatedSchema { try createSchema() }
       Storage.restrictFilePermissions()
@@ -253,6 +254,16 @@ final class Store {
       try run("ALTER TABLE documents ADD COLUMN copying_restricted INTEGER NOT NULL DEFAULT 0")
       try run(
         "UPDATE documents SET file_identity='', sha256='' WHERE warning=? AND lower(path) LIKE '%.pdf'", [lockedWarning])
+      try run("PRAGMA user_version=11")
+    }
+  }
+
+  /// Version 11 kept no word positions for other word forms, so their matches had no score.
+  private func storeWordFormPositions() throws {
+    try transaction {
+      try run("DROP TABLE stem_search")
+      try createStemSearch()
+      try run("INSERT INTO stem_search(rowid,body,title_keywords) SELECT rowid,body,title_keywords FROM text_search")
       try run("PRAGMA user_version=\(Store.schemaVersion)")
     }
     hasOutdatedSchema = false
@@ -274,7 +285,7 @@ final class Store {
     try run(
       """
       CREATE VIRTUAL TABLE IF NOT EXISTS stem_search USING fts5(
-          body, title_keywords, content='', detail='column',
+          body, title_keywords, content='',
           tokenize='porter unicode61 remove_diacritics 2')
       """)
   }

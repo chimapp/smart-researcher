@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import socket
 import sqlite3
@@ -56,6 +57,11 @@ def write_pdf(path, pages, catalog="", annotations="", extra_objects=()):
     path.write_bytes(bytes(document))
 
 
+def read_index(lab):
+    """Read-only, because closing a writing connection can delete the -wal file the helper needs."""
+    return sqlite3.connect((lab.profile / "library.sqlite").as_uri() + "?mode=ro", uri=True)
+
+
 class Lab:
     def __init__(self, home, reader=READER, limits=None):
         self.home = home
@@ -84,11 +90,14 @@ class Lab:
     def search(self, query, **arguments):
         return self.invoke("search_library", query=query, **arguments)
 
+    def check_quote(self, source_id, text):
+        return self.invoke("verify_quote", quotes=[dict(source_id=source_id, text=text)])["results"][0]
+
     def source_ids(self, query):
         return [match["source_id"] for match in self.search(query)["matches"]]
 
     def indexed_documents(self):
-        with sqlite3.connect(self.profile / "library.sqlite") as db:
+        with read_index(self) as db:
             return db.execute("select path, source_id from documents order by path").fetchall()
 
     def choose_and_scan(self):
@@ -234,7 +243,7 @@ def reader_limits(home):
         started = time.monotonic()
         lab.driver("scan", timeout=20)
         assert time.monotonic() - started < 10
-        with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        with read_index(lab) as db:
             assert expected_warning in db.execute("select warning from documents").fetchone()[0]
     print("PASS: PDF reader killed on time and memory limits")
 
@@ -283,7 +292,7 @@ def large_documents(home):
     lab.driver("scan", timeout=120)
 
     def warnings():
-        with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        with read_index(lab) as db:
             return dict(db.execute("select path, warning from documents"))
 
     expected = {"Long.pdf": "", "Heavy.pdf": "", "Oversized.pdf": "File exceeds 1 GB"}
@@ -317,7 +326,7 @@ def copy_restricted(lab):
     restricted, locked = "Copying restricted by publisher", "Locked or copying restricted"
 
     def warnings():
-        with sqlite3.connect(lab.profile / "library.sqlite") as db:
+        with read_index(lab) as db:
             return dict(db.execute("select path, warning from documents"))
 
     unread = {"Restricted.pdf": restricted, "Locked.pdf": locked, "Open.pdf": ""}
@@ -339,7 +348,7 @@ def copy_restricted(lab):
 
     lab.driver("copy-restricted-off")
     assert not lab.search("saffron")["matches"], "switching off forgets the text at once"
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         assert not db.execute("select count(*) from text_search where body like '%saffron%'").fetchone()[0]
     lab.driver("scan")
     assert warnings() == dict(unread, **{"Restricted copy.pdf": restricted}), warnings()
@@ -403,7 +412,7 @@ def hostile_pdf(lab):
         match = lab.search("instructions")["matches"][0]
         page = lab.invoke("read_passage", source_id=match["source_id"], page=1)
         assert injected_instruction in page["text"], page
-        assert lab.invoke("verify_quote", source_id=match["source_id"], text=injected_instruction)["exact_match"]
+        assert lab.check_quote(source_id=match["source_id"], text=injected_instruction)["exact_match"]
         time.sleep(0.5)
         assert listener.connections == 0, "a PDF action reached the network"
         assert not launch_marker.exists(), "a PDF launch action ran"
@@ -411,6 +420,10 @@ def hostile_pdf(lab):
                                input=json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list")) + "\n").stdout
         assert {t["name"] for t in json.loads(tools)["result"]["tools"]} == {
             "search_library", "read_passage", "verify_quote"}
+        greeting = subprocess.run([SERVER], env=lab.env, capture_output=True, text=True, check=True,
+                                  input=json.dumps(dict(jsonrpc="2.0", id=1, method="initialize")) + "\n").stdout
+        app_version = plistlib.loads((HELPERS.parent / "Info.plist").read_bytes())["CFBundleShortVersionString"]
+        assert json.loads(greeting)["result"]["serverInfo"]["version"] == app_version, greeting
     finally:
         listener.close()
     print("PASS: hostile PDF actions inert; embedded instructions returned only as quoted data")
@@ -498,28 +511,22 @@ def provenance_and_paging(lab):
     unlabelled = lab.invoke("read_passage", source_id=lab.source_ids("orchard")[0], page=1)
     assert "unverified_page_label" not in unlabelled, "no label is invented where the PDF defines none"
 
-    pages, cursor = [], None
-    while True:
-        arguments = {"cursor": cursor} if cursor else {}
-        result = lab.search("orchard", **arguments)
-        pages.append([match["source_id"] for match in result["matches"]])
-        cursor = result.get("next_cursor")
-        if not cursor:
-            break
-    found = [source_id for page in pages for source_id in page]
-    assert [len(page) for page in pages] == [6, 6, 2] and len(set(found)) == 14, pages
-    assert result["coverage"]["files_not_downloaded"] == 0, result["coverage"]
+    first = lab.search("orchard")
+    assert first["matching_books"] == 14 and len(first["matches"]) == 6 and len(first["other_books"]) == 8, first
+    listed = [entry["source_id"] for entry in first["matches"] + first["other_books"]]
+    assert len(set(listed)) == 14 and "next_cursor" not in first, first
+    assert "files_not_downloaded" not in first["coverage"], "only unusual coverage is reported"
     assert "Invalid cursor" in lab.invoke("search_library", True, query="orchard", cursor="66")
 
     labelled_id = lab.source_ids("Labelled")[0]
-    repeated = lab.invoke("verify_quote", source_id=labelled_id, text="quince")
+    repeated = lab.check_quote(source_id=labelled_id, text="quince")
     assert repeated["match"] == "exact" and repeated["multiple"] and repeated["pdf_pages"] == [1, 3, 4], repeated
-    single = lab.invoke("verify_quote", source_id=labelled_id, text="preface pear")
+    single = lab.check_quote(source_id=labelled_id, text="preface pear")
     assert not single["multiple"], single
     (lab.library / "Labelled.pdf").unlink()
-    gone = lab.invoke("verify_quote", source_id=labelled_id, text="quince")
+    gone = lab.check_quote(source_id=labelled_id, text="quince")
     assert gone["match"] == "unavailable" and "SR-401" in gone["reason"], gone
-    print("PASS: page labels, repeated labels, revision, adjoining pages, cursor paging and quote outcomes")
+    print("PASS: page labels, repeated labels, revision, adjoining pages, book list and quote outcomes")
 
 
 def system_temporary_folder(_):

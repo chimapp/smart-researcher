@@ -31,8 +31,47 @@ struct AppTrial {
     precondition(
       library.searchableFiles == 3 && library.problem == nil, library.problem?.errorDescription ?? "")
     library.find("soil", page: 1)
-    try await waitUntil { library.hasSearched }
-    var citation = library.hits[0]
+    try await waitUntil { library.sourceSearch.hasSearched && !library.sourceSearch.isSearching }
+    var citation = library.sourceSearch.pages[0]
+    precondition(
+      library.sourceSearch.openedBook?.sourceID == citation.sourceID && !library.sourceSearch.canReturnToBooks,
+      "a single matching book opens straight away")
+    library.find("shepherd", page: 1)
+    try await waitUntil { library.sourceSearch.hasSearched && !library.sourceSearch.isSearching }
+    precondition(
+      library.sourceSearch.matchingBooks == 2 && library.sourceSearch.books.count == 2 && library.sourceSearch.pages.isEmpty,
+      "books are listed before their pages")
+    let secondBook = library.sourceSearch.books[1]
+    library.openBook(secondBook)
+    try await waitUntil { library.sourceSearch.openedBook != nil }
+    precondition(
+      library.sourceSearch.matchingPages == 1 && library.sourceSearch.pages.map(\.id) == [secondBook.id]
+        && library.sourceSearch.canReturnToBooks)
+    library.closeBook()
+    precondition(library.sourceSearch.openedBook == nil && library.sourceSearch.books.count == 2, "the list is still there")
+    library.sortBooks(by: .mostPages)
+    try await waitUntil { library.sourceSearch.bookOrder == .mostPages && !library.sourceSearch.isSearching }
+    precondition(library.sourceSearch.books.count == 2 && !library.sourceSearch.hasMoreBooks)
+    library.find("royal staff", page: 1)
+    precondition(
+      library.sourceSearch.isSearching && library.sourceSearch.books.count == 2, "earlier results stay while searching")
+    library.sortBooks(by: .bestMatch)
+    try await waitUntil { !library.sourceSearch.isSearching }
+    precondition(
+      library.sourceSearch.openedBook != nil && !library.sourceSearch.foundNothing,
+      "sorting earlier results does not cancel a new search")
+    func boldWords(_ passage: String, _ words: [String]) -> [String] {
+      let marked = highlighted(passage, words: words)
+      return marked.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
+        .map { String(marked[$0.range].characters) }
+    }
+    precondition(boldWords("Two conditions, one Soil.", ["condition", "soil"]) == ["conditions", "Soil"])
+    precondition(boldWords("虛構的三角洲研究", ["三角洲"]) == ["三角洲"])
+    precondition(boldWords("Costs (net) rose.", ["(net", "a+"]).count <= 1, "symbols in a search are plain text")
+    let longPassage = String(repeating: "early words ", count: 40) + "famine " + String(repeating: "later words ", count: 40)
+    let cut = shortened(longPassage, toBytes: 210, around: ["famine"])
+    precondition(cut.contains("famine") && cut.utf8.count <= 210, "the searched word stays in a short passage")
+    precondition(cut.split(separator: " ").allSatisfy { ["…", "early", "later", "words", "famine"].contains($0) }, cut)
     library.showPreview(citation)
     precondition(library.preview?.document?.pageCount == 2)
 
@@ -99,8 +138,8 @@ struct AppTrial {
         && relaunched.fileWarnings.contains { $0.message == noTextWarning }, "a picture-only page is reported as such")
     try FileManager.default.removeItem(at: folder.appendingPathComponent("Picture.pdf"))
     relaunched.find("soil", page: 1)
-    try await waitUntil { relaunched.hasSearched }
-    precondition(relaunched.hits[0].sourceID == citation.sourceID, "choosing the same folder again keeps what was read")
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
+    precondition(relaunched.sourceSearch.pages[0].sourceID == citation.sourceID, "choosing the same folder again keeps what was read")
     relaunched.longWorkThreshold = 0
     relaunched.requestSubjectPack(biblePack.id, on: true)
     precondition(
@@ -111,9 +150,9 @@ struct AppTrial {
     precondition(relaunched.switchedOnPacks == [biblePack.id] && relaunched.activity == nil, "the switch moves in place")
     try await waitUntil { !relaunched.isBusy }
     relaunched.find("Psalm 23", page: 1)
-    try await waitUntil { relaunched.hasSearched }
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
     precondition(
-      relaunched.hits.count == 2 && relaunched.hits.allSatisfy { !$0.citedReferences.isEmpty },
+      relaunched.sourceSearch.books.count == 2 && relaunched.sourceSearch.books.allSatisfy { !$0.citedReferences.isEmpty },
       "Check a Source finds pages by Bible reference")
     relaunched.requestSubjectPack(biblePack.id, on: false)
     try await waitUntil { !relaunched.isBusy }
@@ -127,9 +166,10 @@ struct AppTrial {
     relaunched.find("", page: 1)
     try await waitUntil { relaunched.problem != nil }
     precondition(relaunched.problem?.code == .invalidSearch, "errors carry a stable code")
+    precondition(!relaunched.sourceSearch.isSearching, "a failed search stops the progress sign")
     relaunched.find(citation.sourceID, page: 2)
-    try await waitUntil { relaunched.hasSearched }
-    precondition(relaunched.hits.first?.text.contains("soil") == true)
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
+    precondition(relaunched.sourceSearch.pages.first?.text.contains("soil") == true)
 
     let (_, original) = try relaunched.originalFile(for: citation)
     precondition(original.path.hasPrefix(folder.resolvingSymlinksInPath().path + "/"))
@@ -315,8 +355,8 @@ struct AppTrial {
     precondition(counting.scanStatus == "ready" && !counting.isPaused)
     // Removing the folder emptied the index, so every file has a new source ID.
     relaunched.find("soil", page: 1)
-    try await waitUntil { relaunched.hasSearched }
-    citation = relaunched.hits[0]
+    try await waitUntil { relaunched.sourceSearch.hasSearched && !relaunched.sourceSearch.isSearching }
+    citation = relaunched.sourceSearch.pages[0]
 
     let restrictedPDF = folder.appendingPathComponent("Restricted.pdf")
     let restrictions = [kCGPDFContextOwnerPassword: "fictional-owner", kCGPDFContextAllowsCopying: false] as CFDictionary

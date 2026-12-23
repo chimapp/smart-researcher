@@ -7,7 +7,7 @@ import tempfile
 import time
 import unicodedata
 
-from hardening import DRIVER, ROOT, Lab
+from hardening import DRIVER, ROOT, Lab, read_index
 
 ENGLISH = ("Sediment builds the delta front each spring. The same pattern returns in later chapters and "
            "shapes how the coastline is read. Silence in letters becomes a form of resistance for the "
@@ -94,7 +94,7 @@ def recognition(lab):
 
     coverage = lab.search("delta")["coverage"]
     assert coverage["total_files"] == 5 and coverage["searchable_files"] == 4, coverage
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         warnings = dict(db.execute("select path, warning from documents where warning != ''"))
     assert warnings == {"Scans/Cover only.pdf": "No text found · check scan"}, warnings
 
@@ -114,10 +114,10 @@ def recognition(lab):
     assert lab.search("沉積物")["matches"][0]["recognized_from_scan"] is True
 
     deltas = source_id(lab, "Scans/River Deltas.pdf")
-    quote = lab.invoke("verify_quote", source_id=deltas, text="Sediment builds the delta front each spring.")
+    quote = lab.check_quote(source_id=deltas, text="Sediment builds the delta front each spring.")
     assert quote["match"] == "recognized" and quote["exact_match"] is False, quote
     assert quote["recognized_from_scan_pages"] == [1], quote
-    assert lab.invoke("verify_quote", source_id=deltas, text="kept in the same drawer")["match"] == "exact"
+    assert lab.check_quote(source_id=deltas, text="kept in the same drawer")["match"] == "exact"
     print(f"PASS: scanned pages recognized in English, Chinese, mixed and two columns, marked in results "
           f"({seconds:.0f} s for 5 pages, first run included)")
 
@@ -133,8 +133,8 @@ def upgrade_from_version_6(lab):
         db.execute("update documents set warning='No text found · check scan' where path='Scans/Cover only.pdf'")
         db.execute("pragma user_version=6")
     lab.driver("open")
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 11
+    with read_index(lab) as db:
+        assert db.execute("pragma user_version").fetchone()[0] == 12
         rereads = {path for (path,) in db.execute("select path from documents where file_identity='' and sha256=''")}
     assert rereads == {"Scans/Mixed notes.pdf", "Scans/Cover only.pdf"}, rereads
     assert lab.driver("scan-pages", timeout=300) == "2 2"
@@ -153,9 +153,9 @@ def letter_pairs(lab):
     names = lab.invoke("read_passage", source_id=lecture, page=2)
     assert names["text"] == NAMES and "recognized_from_scan" not in names, names
     assert lab.search("continuity optimization")["matches"][0]["pdf_page"] == 1
-    quote = lab.invoke("verify_quote", source_id=lecture, text="keeps continuity across long sessions")
+    quote = lab.check_quote(source_id=lecture, text="keeps continuity across long sessions")
     assert quote["match"] == "recognized", quote
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         assert not db.execute("select count(*) from documents where warning != ''").fetchone()[0]
 
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
@@ -167,14 +167,14 @@ def letter_pairs(lab):
         db.execute("alter table documents drop column copying_restricted")
         db.execute("pragma user_version=7")
     lab.driver("open")
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 11
+    with read_index(lab) as db:
+        assert db.execute("pragma user_version").fetchone()[0] == 12
         waiting = {page for (page,) in db.execute("select page from pages_to_recognize")}
     assert waiting == {1, 2}, waiting
     with sqlite3.connect(lab.profile / "library.sqlite") as db:
         db.execute("insert or replace into state values('pagesReadEarlier', '5')")
     assert lab.driver("scan-pages", timeout=300) == "0 7", "a paused round counts the pages it already read"
-    with sqlite3.connect(lab.profile / "library.sqlite") as db:
+    with read_index(lab) as db:
         assert db.execute("select value from state where key='pagesReadEarlier'").fetchone()[0] == "0"
     assert lab.invoke("read_passage", source_id=lecture, page=1)["text"] == SHOWN
     print("PASS: letters a font stored wrongly are corrected from the page image, names are kept, "

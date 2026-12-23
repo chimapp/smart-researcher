@@ -23,6 +23,7 @@ Screens use fictional books. Every screen is also available in Traditional Chine
 ## What it does
 
 - **Searches your academic folder**: PDF, EPUB, Word, RTF, OpenDocument and text files, including Chinese, Greek and Hebrew text.
+- **Lists every book that mentions your topic**, with the best passages first, in ChatGPT or in the app.
 - **Cites to the page**: answers name the file, the physical PDF page or the chapter and section.
 - **Checks quotes word for word** against the original and says exactly what differs.
 - **Finds references** such as DOIs and ISBNs. Optional subject packs add more; the Bible pack finds verses however they are written.
