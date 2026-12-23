@@ -31,6 +31,8 @@ struct SourceSearch {
   /// Sorting, opening a book or moving through a list, which keep the search itself.
   var isChangingList = false
   var searchedWords: [String] = []
+  var searchedPhrases: [[String]] = []
+  var skippedWords: [String] = []
   var books: [Hit] = []
   var matchingBooks = 0
   var partialMatchBooks = 0
@@ -103,7 +105,9 @@ struct SourceSearch {
       search.pages = [try store.page(query, page)]
     } else {
       let request = try store.searchRequest([query])
-      search.searchedWords = request.wordings.flatMap(\.terms)
+      search.searchedWords = request.wordings.flatMap(\.keywords)
+      search.searchedPhrases = request.wordings.flatMap(\.phrases)
+      search.skippedWords = request.wordings.flatMap(\.skippedWords)
       let ranked = try store.rankedBooks(request)
       search.rankedBooks = ranked
       search.matchingBooks = ranked.fullMatchCount
@@ -176,7 +180,11 @@ extension LibraryModel {
 }
 
 /// Bold for each searched word and its longer forms, or for a word that starts alike when none is there.
-func highlighted(_ passage: String, words: [String]) -> AttributedString {
+/// A quoted phrase is bold as a whole, or word by word when the passage does not show all of it.
+/// Common words are bold only beside another bold word, so a quotation reads as one.
+func highlighted(
+  _ passage: String, words: [String], phrases: [[String]] = [], commonWords: [String] = []
+) -> AttributedString {
   let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
   func ranges(of pattern: String, isRegularExpression: Bool) -> [Range<String.Index>] {
     var found = [Range<String.Index>]()
@@ -190,7 +198,21 @@ func highlighted(_ passage: String, words: [String]) -> AttributedString {
     }
     return found
   }
+  func wordBoundary(at character: Character?) -> String { character?.isASCII == true ? "\\b" : "" }
   var matches = [Range<String.Index>]()
+  var words = words
+  var commonWords = commonWords
+  for phrase in phrases {
+    let wholePhrase = ranges(
+      of: wordBoundary(at: phrase.first?.first)
+        + phrase.map(NSRegularExpression.escapedPattern).joined(separator: "[^\\p{L}\\p{N}]+")
+        + wordBoundary(at: phrase.last?.last), isRegularExpression: true)
+    matches += wholePhrase
+    if wholePhrase.isEmpty {
+      words += phrase.filter { !isCommonWord($0) }
+      commonWords += phrase.filter(isCommonWord)
+    }
+  }
   for word in words where !word.isEmpty {
     guard word.unicodeScalars.allSatisfy(\.isASCII) else {
       matches += ranges(of: word, isRegularExpression: false)
@@ -200,9 +222,19 @@ func highlighted(_ passage: String, words: [String]) -> AttributedString {
     let start = NSRegularExpression.escapedPattern(for: String(word.prefix(max(4, (word.count + 1) / 2))))
     matches += whole.isEmpty && word.count > 4 ? ranges(of: "\\b" + start + "\\w*", isRegularExpression: true) : whole
   }
+  func areNeighbours(_ first: Range<String.Index>, _ second: Range<String.Index>) -> Bool {
+    first.upperBound <= second.lowerBound
+      && passage[first.upperBound..<second.lowerBound].allSatisfy { $0.isWhitespace || $0 == "," }
+  }
+  let common = Set(commonWords.map { $0.lowercased() }).flatMap {
+    ranges(of: "\\b" + NSRegularExpression.escapedPattern(for: $0) + "\\b", isRegularExpression: true)
+  }.sorted { $0.lowerBound < $1.lowerBound }
+  for word in common where matches.contains(where: { areNeighbours($0, word) }) { matches.append(word) }
+  for word in common.reversed() where matches.contains(where: { areNeighbours(word, $0) }) { matches.append(word) }
   var result = AttributedString()
   var position = passage.startIndex
-  for match in matches.sorted(by: { $0.lowerBound < $1.lowerBound }) where match.lowerBound >= position {
+  let longestFirst = matches.sorted { ($0.lowerBound, $1.upperBound) < ($1.lowerBound, $0.upperBound) }
+  for match in longestFirst where match.lowerBound >= position {
     result += AttributedString(String(passage[position..<match.lowerBound]))
     var bold = AttributedString(String(passage[match]))
     bold.inlinePresentationIntent = .stronglyEmphasized

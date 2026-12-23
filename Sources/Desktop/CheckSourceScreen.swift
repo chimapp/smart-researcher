@@ -193,7 +193,9 @@ struct CheckSourceScreen: View {
 
   /// About two lines around the searched words, which are shown in bold.
   private func highlightedPassage(_ hit: Hit) -> AttributedString {
-    highlighted(shortened(hit.text, toBytes: 210, around: search.searchedWords), words: search.searchedWords)
+    highlighted(
+      shortened(hit.text, toBytes: 210, around: search.searchedWords + search.searchedPhrases.joined()),
+      words: search.searchedWords, phrases: search.searchedPhrases, commonWords: search.skippedWords)
   }
 
   private func mentionTotal(_ book: Hit) -> String {
