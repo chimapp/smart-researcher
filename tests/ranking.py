@@ -217,6 +217,154 @@ def common_words(lab):
     print("PASS: common words are not required outside quotes, and are searched when nothing else is left")
 
 
+def wordings_that_say_the_same(lab):
+    """A wording that only repeats another one must not count as a second sign of relevance. The books score alike,
+    and the one a repeated wording would lift sorts last by name."""
+    water = {"Guide.pdf": ["Can you explain the water cycle?"]}
+    write_unicode_pdfs(lab, {"Notes.pdf": ["Soil erosion accelerates after heavy rain."]} | water)
+    lab.choose_and_scan()
+    accents = Lab(lab.home / "accents")
+    write_unicode_pdfs(accents, {"Notes.pdf": ["The café ledger lists every loaf."]} | water)
+    accents.choose_and_scan()
+
+    def results(library, query, *other_wordings):
+        found = library.search(query, other_wordings=list(other_wordings))
+        return found["matching_books"], found.get("partial_match_books"), [
+            (match["filename"], match["matching_pages"], match.get("missing_word")) for match in found["matches"]]
+
+    changed = {}
+    for library, query, repeats in [
+        (lab, "soil erosion", ["erosion soil", "the soil erosion", "Soil, EROSION", "sóil erosion"]),
+        (accents, "Café ledger", ["ledger CAFE", "the cafe ledger"]),
+    ]:
+        expected = results(library, query, "water cycle")
+        assert expected[0] == 2, expected
+        for repeated in repeats:
+            for others in [(repeated, "water cycle"), ("water cycle", repeated)]:
+                found = results(library, query, *others)
+                if found != expected:
+                    changed[query, others] = found
+    assert not changed, changed
+    print("PASS: a wording that differs only in word order, case, accents or common words leaves the results alone")
+
+
+def search_size(found):
+    return len(json.dumps(found, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def questions(lab):
+    write_unicode_pdfs(lab, {
+        "Erosion.pdf": ["An invented opening.", "Soil erosion accelerates after heavy rain."],
+        "Water.pdf": ["Can you explain the water cycle?"],
+        "Plates.pdf": ["Tectonic plates drift slowly.", "What the plates carry is named here: tectonic dust."],
+        "Measures.pdf": ["Weights and measures were checked weekly.", "Measures of tides, never weights."],
+        "Licences.pdf": ["Medieval licences were sold at the harbour."],
+    })
+    lab.choose_and_scan()
+    for question, short in [
+        ("Can you explain erosion?", "erosion"),
+        ("What are tectonic plates?", "tectonic plates"),
+        ("  COULD you   please describe the soil erosion ?", "the soil erosion"),
+        ("Can you explain what soil erosion is?", "soil erosion"),
+        ("Could you explain what tectonic plates are", "tectonic plates"),
+        ('Can you explain "weights and measures"?', '"weights and measures"'),
+        ("Can you describe medieval falconry licences?", "medieval falconry licences"),
+    ]:
+        assert lab.search(question) == lab.search(short), (question, lab.search(question), lab.search(short))
+        assert lab.search(short)["matches"], short
+    missing = lab.search("Can you describe medieval falconry licences?")
+    assert missing["matching_books"] == 0 and missing["partial_match_books"] == 1, missing
+    assert missing["matches"][0]["missing_word"] == "falconry", missing
+
+    # One question, one call, against the best query ChatGPT could have sent.
+    found, control = lab.search("Can you explain erosion?"), lab.search("erosion")
+    assert search_size(found) <= min(search_size(control), 4500) and found.keys() == control.keys(), (found, control)
+    first = found["matches"][0]
+    assert (first["filename"], first["pdf_page"]) == ("Erosion.pdf", 2) and "accelerates" in first["excerpt"], found
+    assert found["matching_books"] == 1 and "Water.pdf" not in str(found), found
+    read = lab.invoke("read_passage", source_id=first["source_id"], page=first["pdf_page"])
+    assert read["text"] == "Soil erosion accelerates after heavy rain." and read["source_id"] == first["source_id"]
+    assert lab.check_quote(first["source_id"], "erosion accelerates")["pdf_pages"] == [2]
+    print(f"PASS: a question finds what its subject finds, in one call of {search_size(found)} bytes")
+
+
+# Filename, stored title and author of a book, and whether "What is history?" is its title.
+QUESTION_TITLES = [
+    ("What Is History", None, None, True),
+    ("WHAT  is   history", None, None, True),
+    ("What Is History_ And Other Essays", None, None, True),
+    ("What Is History - Essays", None, None, True),
+    ("What Is History \u2013 Essays", None, None, True),
+    ("What Is History \u2014 Essays", None, None, True),
+    ("Osterly - What Is History", None, None, True),
+    ("What Is History", "An Unrelated Draft", None, True),
+    ("Scan 1", "What Is History", None, True),
+    ("Scan 2", "What Is History? And Other Essays", None, True),
+    ("Scan 3", "What Is History: A Reader", None, True),
+    ("Scan 4", "What Is History (Second Edition)", None, True),
+    ("What Is History Teaching", None, None, False),
+    ("What Is History-Making", None, None, False),
+    ("What Is History_Making", None, None, False),
+    ("Scan 5", "What Is History, Really", None, False),
+    ("Asking What Is History", None, None, False),
+    ("What Is", None, "History Osterly", False),
+    ("What Is History/Scan 6", None, None, False),
+]
+
+
+# The same words in another order are no question, so they show what the whole question finds.
+WHOLE_QUESTION = "history what is"
+
+
+def title_among_unrelated_books(lab):
+    title = "Lectures/What Is History.pdf"
+    write_unicode_pdfs(lab, {f"Others/Volume {number}.pdf": [f"An invented history of harbour {number}."] for number in range(8)}
+                       | {title: ["The lecturer answers slowly.", "Then the clerks reply."]}, authors={title: "Osterly"})
+    lab.choose_and_scan()
+    source_id = lab.source_ids("lecturer")[0]
+    for filters in [{}, dict(folder="Lectures"), dict(author="Osterly"), dict(source_id=source_id)]:
+        found = lab.search("What is history?", **filters)
+        assert found == lab.search(WHOLE_QUESTION, **filters), (filters, found)
+        assert found["matching_books"] == 1 and found["matches"][0]["filename"] == "What Is History.pdf", (filters, found)
+    other_id = lab.source_ids("harbour")[0]
+    for filters, count in [(dict(folder="Others"), 8), (dict(author="Volume"), 8), (dict(source_id=other_id), 1)]:
+        found = lab.search("What is history?", **filters)
+        assert found == lab.search("history", **filters) and found["matching_books"] == count, (filters, found)
+    print("PASS: a complete title keeps its place before unrelated books, unless a filter leaves it out")
+
+
+def titles_that_are_questions(lab):
+    pages, titles, authors = {}, {}, {}
+    for number, (filename, title, author, _) in enumerate(QUESTION_TITLES):
+        path = f"Case {number:02}/{filename}.pdf"
+        pages[path] = [f"The lecturer answers what is asked, volume {number}."]
+        titles[path], authors[path] = title, author
+        pages[f"Case {number:02}/Notes.pdf"] = [f"A history of the quay, part {number}. What is history to a clerk?"
+                                                if number % 2 else f"A history of the quay, part {number}."]
+    write_unicode_pdfs(lab, pages, titles=titles, authors=authors)
+    lab.choose_and_scan()
+    wrong = []
+    for number, case in enumerate(QUESTION_TITLES):
+        found, kept, shortened = [lab.search(query, folder=f"Case {number:02}/") for query in ["What is history?", WHOLE_QUESTION, "history"]]
+        assert kept != shortened, case
+        if found != (kept if case[-1] else shortened):
+            wrong.append(case)
+    assert not wrong, wrong
+    print("PASS: a question that is a complete title, or ends where a subtitle starts, is searched whole")
+
+
+def title_that_only_starts_alike(lab):
+    write_unicode_pdfs(lab, {"What Is Soil Erosion.pdf": ["Rain carries sediment down slopes."],
+                             "Notes.pdf": ["Soil is a living layer."]})
+    lab.choose_and_scan()
+    found = lab.search("What is soil?")
+    assert found == lab.search("soil"), (found, lab.search("soil"))
+    assert found["matching_books"] == 2 and "partial_match_books" not in found, found
+    assert [match["filename"] for match in found["matches"]] == ["Notes.pdf", "What Is Soil Erosion.pdf"], found
+    assert lab.search("What is soil erosion?") == lab.search("soil erosion what is"), "the complete title is kept"
+    print("PASS: a title that goes on after the question does not keep it whole")
+
+
 def closeness_agreement_and_depth(lab):
     """Each pair of books is alike but for one sign of relevance. The better book sorts last by name, so a tie fails."""
     words = FILLER.split()
@@ -277,6 +425,8 @@ def excerpts(lab):
 def main():
     with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="ranking 測試 ") as workspace:
         tests = {"references": reference_lists, "lookalikes": pages_that_only_look_alike, "common words": common_words,
+                 "same wordings": wordings_that_say_the_same, "questions": questions,
+                 "title": title_among_unrelated_books, "titles": titles_that_are_questions, "partial title": title_that_only_starts_alike,
                  "signs": closeness_agreement_and_depth, "excerpts": excerpts}
         with ThreadPoolExecutor() as pool:
             started = {name: pool.submit(test, Lab(Path(workspace) / name)) for name, test in tests.items()}
