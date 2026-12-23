@@ -11,13 +11,15 @@ import plistlib
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGED = ROOT / "dist/Smart Researcher.app"
-WORK = ROOT / ".build/update-test"
+# Outside the project: macOS holds an installer that works in Documents until someone allows it.
+WORK = Path(tempfile.gettempdir()).resolve() / "smart-researcher-update-test"
 TEST_BUNDLE_ID = "local.smartresearcher.updatetest"
 
 
@@ -142,6 +144,7 @@ def main():
     attributes = subprocess.run(["xattr", str(installed)], capture_output=True, text=True).stdout
     assert "com.apple.quarantine" not in attributes, "the updated app must not need Open Anyway again"
     reset_updater_state()
+    shutil.rmtree(WORK)
     print("PASS: signed update installs in place, keeps the helper path, rejects a forged signature")
 
 
