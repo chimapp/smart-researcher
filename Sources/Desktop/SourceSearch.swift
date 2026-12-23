@@ -24,7 +24,7 @@ struct ListSteps {
 enum BookOrder: Hashable { case bestMatch, mostPages }
 
 /// What Check a Source shows: books that match, then the pages of the opened one.
-/// A source code from ChatGPT fills `pages` alone.
+/// A book and page, or a source code from an earlier chat, fills `pages` alone.
 struct SourceSearch {
   var hasSearched = false
   var isSearching = false
@@ -47,6 +47,12 @@ struct SourceSearch {
   var bookStep = 1
   var pageStep = 1
 
+  /// A citation can fit pages of several books.
+  var pagesByBook: [[Hit]] {
+    pages.reduce(into: []) { books, page in
+      if books.last?.first?.sourceID == page.sourceID { books[books.count - 1].append(page) } else { books.append([page]) }
+    }
+  }
   var foundOnlyInTitle: Bool { openedBook != nil && matchingPages == 0 }
   /// One step of a longer list can be empty when its files are unavailable; the others may not be.
   var foundNothing: Bool { hasSearched && openedBook == nil && books.isEmpty && pages.isEmpty && bookSteps.count <= 1 }
@@ -103,6 +109,8 @@ struct SourceSearch {
     let store = try Store()
     if query.count == 16 && query.allSatisfy(\.isHexDigit) {
       search.pages = [try store.page(query, page)]
+    } else if let citation = PageCitation(query), case let cited = try store.pages(citedBy: citation), !cited.isEmpty {
+      search.pages = cited
     } else {
       let request = try store.searchRequest([query])
       search.searchedWords = request.wordings.flatMap(\.keywords)

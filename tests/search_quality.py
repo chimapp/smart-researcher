@@ -149,8 +149,9 @@ def scripture_index_upgrade(lab):
     print("PASS: an index with Scripture citations keeps Bible search on through upgrade and rebuild")
 
 
-def write_unicode_pdfs(lab, specification, authors=None):
-    documents = {path: {"pages": pages, "author": (authors or {}).get(path)} for path, pages in specification.items()}
+def write_unicode_pdfs(lab, specification, authors=None, titles=None):
+    documents = {path: {"pages": pages, "author": (authors or {}).get(path), "title": (titles or {}).get(path)}
+                 for path, pages in specification.items()}
     subprocess.run([DRIVER, "write", lab.library], input=json.dumps(documents), text=True,
                    env=lab.env, check=True)
 
@@ -258,6 +259,36 @@ def scripture_references(lab):
     assert "reference_filter" not in lab.search("Isa 40:29")
     print("PASS: Bible pack off by default; when on, references normalized across abbreviations, ranges,"
           " Roman-numeral chapters and Chinese, distractors ignored; off again forgets its citations")
+
+
+def references_in_questions(lab):
+    write_unicode_pdfs(lab, {
+        "Letters.pdf": ["A fictional note on 1 John 4:8.", "A fictional note on John 4:8.",
+                        "A fictional note on 1 Corinthians 13:2."],
+        "What Is 1 Corinthians 7.pdf": ["An invented reading of 1 Corinthians 7:1."],
+        "Plain.pdf": ["Another invented reading of 1 Corinthians 7:1."],
+    })
+    lab.choose_and_scan()
+    for question, short in [("What is 1 John 4:8?", "1 John 4:8"), ("What is 1 Corinthians 13?", "1 Corinthians 13")]:
+        assert lab.search(question) == lab.search(short) and "reference_filter" not in lab.search(question), \
+            "a switched-off pack stays off"
+    lab.driver("bible-on")
+
+    def cited(query, **arguments):
+        search = lab.search(query, **arguments)
+        return search.get("reference_filter"), sorted((match["filename"], match["pdf_page"]) for match in search["matches"])
+
+    for question, short, page in [("What is 1 John 4:8?", "1 John 4:8", 1), ("What is John 4:8?", "John 4:8", 2),
+                                  ("What is 1 Corinthians 13?", "1 Corinthians 13", 3),
+                                  ("Can you explain what 1 Cor 13:2 is?", "1 Cor 13:2", 3)]:
+        assert cited(question) == cited(short) and cited(short)[1] == [("Letters.pdf", page)], (question, cited(question))
+        assert lab.search(question) == lab.search(short), question
+    assert cited("What is an invented reading?", reference="1 Cor 7:1") == cited("an invented reading", reference="1 Cor 7:1")
+    # The title keeps its first words, and its reference is still read as one.
+    assert cited("What is 1 Corinthians 7?") == (["1 Corinthians 7"], [("What Is 1 Corinthians 7.pdf", 1)]), \
+        cited("What is 1 Corinthians 7?")
+    assert len(cited("What is 1 Corinthians 7?", folder="Plain")[1]) == 1, "the title is outside the filter"
+    print("PASS: a question about a reference finds the same pages as the reference alone, also when a title asks it")
 
 
 def identifiers(lab):
@@ -391,6 +422,7 @@ def main():
                            ("scripture upgrade", scripture_index_upgrade),
                            ("quotes", quote_matching),
                            ("scripture", scripture_references),
+                           ("question references", references_in_questions),
                            ("identifiers", identifiers),
                            ("filters", filters_and_phrases),
                            ("folding", folded_scripts),

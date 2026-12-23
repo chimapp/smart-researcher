@@ -620,8 +620,7 @@ extension Store {
   }
 
   /// The first page of results has passages and further books; later ones continue the book list.
-  func search(_ queries: [String], filters: SearchFilters = SearchFilters(), offset: Int = 0) throws -> SearchResult {
-    let request = try searchRequest(queries, filters: filters)
+  func search(_ request: SearchRequest, offset: Int = 0) throws -> SearchResult {
     guard request.filters.sourceID.isEmpty else { return try searchInsideBook(request, offset: offset) }
     let ranked = try rankedBooks(request)
     guard offset == 0 || ranked.books.indices.contains(offset) else { throw invalidCursor }

@@ -69,6 +69,166 @@ struct AppTrial {
       "closing a book returns to the same place in the list")
   }
 
+  static func checkDistinctWordings() throws {
+    let store = try Store()
+    func meanings(_ queries: [String]) throws -> Int { try store.searchRequest(queries).wordings.count }
+    for (queries, count) in [
+      (["soil erosion", "erosion soil", "The Soil, of EROSION"], 1), (["Café", "CAFE"], 1),
+      (["\"the café\" rain", "rain \u{201C}The CAFE\u{201D}"], 1), (["\"a b\" \"c d\"", "\"c d\" \"a b\""], 1),
+      (["soil", "soil soil"], 2), (["soil erosion", "\"soil erosion\""], 2),
+      (["\"soil erosion\"", "\"erosion soil\""], 2), (["\"soil erosion\"", "\"soil\" \"erosion\""], 2),
+      (["\"soil and rain\"", "\"soil rain\""], 2), (["and", "the"], 2),
+      (["10.5555/Fict.1", "doi:10.5555/fict.1"], 1), (["10.5555/fict.1", "10.5555/fict.2"], 2),
+      (["ISBN 0-306-40615-2", "9780306406157"], 1),
+    ] {
+      let found = try meanings(queries)
+      precondition(found == count, "\(queries) are \(found) different wordings, not \(count)")
+    }
+    let kept = try store.searchRequest(["The Café", "cafe"]).wordings
+    precondition(kept.map(\.keywords) == [["Café"]] && kept[0].skippedWords == ["The"], "the first wording stays")
+  }
+
+  /// Each question is searched as its subject; the others stay as they were typed.
+  static func checkQuestions() throws {
+    let store = try Store()
+    func parsed(_ query: String) throws -> Wording {
+      let wordings = try store.searchRequest([query]).wordings
+      precondition(wordings.count == 1)
+      return wordings[0]
+    }
+    func isSame(_ first: Wording, _ second: Wording) -> Bool {
+      first.keywords == second.keywords && first.phrases == second.phrases && first.skippedWords == second.skippedWords
+        && first.references.map(\.label) == second.references.map(\.label)
+    }
+    for (question, subject) in [
+      ("What is soil erosion", "soil erosion"), ("What are tectonic plates?", "tectonic plates"),
+      ("  wHAT\u{00A0} IS  the water\ncycle  ?  ", "the water cycle"),
+      ("Can you explain erosion?", "erosion"), ("Could you describe erosion", "erosion"),
+      ("Could you please describe soil erosion?", "soil erosion"), ("Can you please explain erosion", "erosion"),
+      ("Can you explain what soil erosion is?", "soil erosion"),
+      ("Could you please describe what tectonic plates are?", "tectonic plates"),
+      ("Can you explain what soil erosion does?", "what soil erosion does"),
+      ("Can you explain what there is", "there"), ("What is what it is", "what it is"),
+      ("What is not soil erosion?", "not soil erosion"),
+      ("Can you explain \"weights and measures\"?", "\"weights and measures\""),
+      ("What is \u{201C}all there is\u{201D}?", "\u{201C}all there is\u{201D}"),
+      ("Can you explain what \"all there is\" is?", "\"all there is\""),
+      ("Can you explain what \"all there is\"?", "what \"all there is\""),
+      ("Can you explain what \u{201C}all there is", "what \u{201C}all there is"),
+      ("Can you explain it \"at the mill\"?", "it \"at the mill\""),
+      ("What is 10.5555/fict.2024.07?", "10.5555/fict.2024.07"),
+      ("What is ISBN 0-306-40615-2?", "ISBN 0-306-40615-2"),
+    ] {
+      let found = try parsed(question), expected = try parsed(subject)
+      precondition(isSame(found, expected), "\(question): \(found)")
+    }
+    for (query, keywords) in [
+      ("Can you explain it?", ["Can", "you", "explain", "it"]), ("Can you explain?", ["Can", "you", "explain"]),
+      ("What is that", ["What", "is", "that"]), ("What are these?", ["What", "are", "these"]),
+      ("Can you explain what this is?", ["Can", "you", "explain", "what", "this", "is"]),
+      ("Can you describe them and those?", ["Can", "you", "describe", "them", "those"]),
+      ("you in modern poetry", ["you", "modern", "poetry"]), ("in the", ["in", "the"]),
+      ("What's soil?", ["What", "soil"]), ("Explain soil", ["Explain", "soil"]),
+      ("How is soil made?", ["How", "is", "soil", "made"]), ("Why is soil dark?", ["Why", "is", "soil", "dark"]),
+      ("Whatever is soil", ["Whatever", "is", "soil"]), ("What isolates soil", ["What", "isolates", "soil"]),
+      ("I ask what is soil", ["I", "ask", "what", "is", "soil"]),
+    ] {
+      let found = try parsed(query)
+      precondition(found.keywords == keywords && found.phrases.isEmpty, "\(query) changed: \(found)")
+    }
+    let quoted = try parsed("\"can you explain\"")
+    precondition(quoted.phrases == [["can", "you", "explain"]] && quoted.keywords.isEmpty)
+    let repeated = try store.searchRequest(["Can you explain erosion?", "erosion", "What is EROSION"]).wordings
+    precondition(repeated.map(\.keywords) == [["erosion"]], "a question and its subject are one wording")
+  }
+
+  /// Check a Source shows the same books, totals and bold words for a question as for its subject.
+  @MainActor static func checkQuestionsOnScreen(_ library: LibraryModel) async throws {
+    func shown(_ query: String) async throws -> [String] {
+      library.find(query, page: 1)
+      try await waitUntil { !library.sourceSearch.isSearching }
+      let search = library.sourceSearch
+      precondition(search.hasSearched && library.problem == nil)
+      let passages = (search.books + search.pages).map { hit -> String in
+        let marked = highlighted(
+          hit.text, words: search.searchedWords, phrases: search.searchedPhrases, commonWords: search.skippedWords)
+        let bold = marked.runs.filter { $0.inlinePresentationIntent != nil }.map { String(marked[$0.range].characters) }
+        return "\(hit.id) \(hit.missingWord) \(bold)"
+      }
+      return ["\(search.matchingBooks) \(search.partialMatchBooks) \(search.matchingPages)"] + passages
+    }
+    for (question, subject) in [
+      ("Can you explain soil?", "soil"), ("What is the shepherd?", "the shepherd"),
+      ("Could you please describe what \"daily care\" is?", "\"daily care\""),
+      ("Can you explain royal shepherd falconry?", "royal shepherd falconry"),
+    ] {
+      let found = try await shown(question), expected = try await shown(subject)
+      precondition(found == expected && expected.count > 1, "\(question): \(found), not \(expected)")
+    }
+  }
+
+  /// A citation copied from ChatGPT opens its page; anything else stays a search for words.
+  @MainActor static func checkBookAndPage(_ library: LibraryModel) async throws {
+    func opened(_ query: String) async throws -> [String] {
+      library.find(query, page: 1)
+      try await waitUntil { !library.sourceSearch.isSearching }
+      let search = library.sourceSearch
+      return search.books.isEmpty && search.openedBook == nil
+        ? search.pages.map { "\($0.filename.prefix(8)) \($0.page)" } : ["words"]
+    }
+    func check(_ cases: [(String, [String])]) async throws {
+      for (query, expected) in cases {
+        let found = try await opened(query)
+        precondition(found == expected, "\(query): \(found), not \(expected)")
+      }
+    }
+    try await check([
+      ("The Daily Table, p. 2", ["Author A 2"]), ("daily table PDF page 2", ["Author A 2"]),
+      ("Author A, *The Daily Table* (2019), p. 40, PDF pp. 2\u{2013}3.", ["Author A 2"]),
+      ("Invented Writer, \u{201C}A Chapter,\u{201D} in Author B - The Royal Staff, ed. Someone, p. 40 (PDF p. 2)", ["Author B 2"]),
+      ("page 2 of The Royal Staff", ["Author B 2"]), ("Invented Writer, Royal Staff, p. 2", ["Author B 2"]),
+      ("Invented Other Writer, Staff, p. 2", []), ("Author, Invented & Author, PDF p. 2", []),
+      ("Soil 第 2 頁", ["Soil.pdf 2"]), ("soil.pdf p. 2", ["Soil.pdf 2"]),
+      ("Author, PDF p. 2", ["Author A 2", "Author B 2"]),
+      ("shepherd", ["words"]), ("shepherd p. 2", []), ("p. 2", []),
+    ])
+    // People write a page number in many ways, also right after a Chinese title.
+    try await check([
+      "p. 2", "p 2", "p.2", "P. 2", "p2", "pp. 2-3", "pp.2, 3", "p. 2 to 3", "p. 2ff.", "pg 2", "pg. 2", "pg2", "page 2", "page2", "Page: 2",
+      "page no. 2", "page number 2", "page #2", "(p. 2)", "p. \u{FF12}", "PDF 2", "PDF2", "PDF p2", "PDF page: 2", "PDF page no. 2",
+      "第 2 頁", "第2頁", "第2页", "2頁", "2 页", "頁2", "頁 2", "頁碼 2", "页码：2", "第２頁", "第二頁", "第2-3頁", "第 2 至 3 頁", "2–3頁",
+      "PDF 第 2 頁", "，PDF第2頁", "PDF 頁 2", "PDF 2頁", "PDF 頁碼：2", "（PDF 第 2 頁）",
+    ].map { ("The Daily Table \($0)", ["Author A 2"]) })
+    try await check([
+      ("《The Daily Table》PDF第2頁", ["Author A 2"]), ("第 2 頁，The Daily Table", ["Author A 2"]), ("p. 2, The Daily Table", ["Author A 2"]),
+      ("The Daily Table, 2019, 2頁", ["Author A 2"]), ("soil p2", []), ("royal p2", []), ("The Daily Table 2", ["words"]), ("第 2 頁", []),
+    ])
+    library.find("Soil, p. 9", page: 1)
+    try await waitUntil { library.problem != nil }
+    precondition(library.problem?.code == .pageUnavailable, "a page the book does not have is named as the problem")
+
+    let labelled = "UPDATE document_pages SET page_label=? WHERE page=? AND source_id=(SELECT source_id FROM documents WHERE path LIKE '%Daily Table%')"
+    let store = try Store(writable: true)
+    try store.run(labelled, ["2", "1"])
+    try store.run(labelled, ["41", "2"])
+    try await check([
+      ("Daily Table, p. 41", ["Author A 2"]), ("Daily Table, p. 2", ["Author A 1", "Author A 2"]),
+      ("Daily Table, p. 41 (PDF p. 2)", ["Author A 2"]), ("Daily Table, PDF p. 2", ["Author A 2"]),
+    ])
+    try store.run(labelled, ["xii", "1"])
+    try await check([
+      ("Daily Table, p. xii", ["Author A 1"]), ("Daily Table, pp. XII\u{2013}xiv", ["Author A 1"]), ("Daily Table 第 xii 頁", ["Author A 1"]),
+    ])
+    for page in ["1", "2"] { try store.run(labelled, ["", page]) }
+
+    // Another book's title can hold the words that are this file's whole name.
+    let setAttribution = "UPDATE documents SET attribution=? WHERE path LIKE '%Daily Table%'"
+    let attribution = try store.run("SELECT attribution FROM documents WHERE path LIKE '%Daily Table%'")[0][0]
+    try store.run(setAttribution, [attribution + " [soil]"])
+    try await check([("Soil, p. 2", ["Soil.pdf 2"])])
+    try store.run(setAttribution, [attribution])
+  }
+
   @MainActor static func main() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard environment["SR_TEST_HOME"] != nil, let readerPath = environment["SR_TEST_READER"] else {
@@ -155,6 +315,10 @@ struct AppTrial {
     let cut = shortened(longPassage, toBytes: 210, around: ["famine"])
     precondition(cut.contains("famine") && cut.utf8.count <= 210, "the searched word stays in a short passage")
     precondition(cut.split(separator: " ").allSatisfy { ["…", "early", "later", "words", "famine"].contains($0) }, cut)
+    try checkDistinctWordings()
+    try checkQuestions()
+    try await checkQuestionsOnScreen(library)
+    try await checkBookAndPage(library)
     library.showPreview(citation)
     precondition(library.preview?.document?.pageCount == 2)
 
@@ -237,6 +401,10 @@ struct AppTrial {
     precondition(
       relaunched.sourceSearch.books.count == 2 && relaunched.sourceSearch.books.allSatisfy { !$0.citedReferences.isEmpty },
       "Check a Source finds pages by Bible reference")
+    let sameVerse = try Store().searchRequest(["Ps 23:1", "Psalm 23:1", "Psalm 23:2", "1 John 4:8", "John 4:8"])
+    precondition(
+      sameVerse.referenceLabels == ["Psalms 23:1", "Psalms 23:2", "1 John 4:8", "John 4:8"] && sameVerse.wordings.count == 4,
+      "references are compared by work and range")
     relaunched.requestSubjectPack(biblePack.id, on: false)
     try await waitUntil { !relaunched.isBusy }
     precondition(relaunched.switchedOnPacks.isEmpty, "it turns off")

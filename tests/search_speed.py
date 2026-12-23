@@ -73,6 +73,7 @@ def main():
         "five wordings": dict(query="history education", other_wordings=[
             "social theory", "political culture", "evidence theory", "education culture"]),
         "sentence in no book": dict(query='"history social theory political culture evidence"'),
+        "question": dict(query="Can you explain what history education is?", other_wordings=["What is social theory?"]),
         "folder filter": dict(query=common, folder="book 00"),
         "author filter": dict(query=common, author="book 00"),
     }

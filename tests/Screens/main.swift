@@ -19,8 +19,8 @@ func render<Content: View>(_ view: Content, width: CGFloat, height: CGFloat, to 
 
 @MainActor
 enum ShotSettings {
-  /// What the Check a Source field holds: a source code, or words to find.
-  static var checkQuery = "7F1EE0CFDA054F58"
+  /// What the Check a Source field holds: a book and page, or words to find.
+  static var checkQuery = "A Fictional Study of River Deltas, PDF p. 42"
 }
 
 func sampleHit(
@@ -59,7 +59,6 @@ func run() async throws {
     state.section = section
     state.expandedLibraryParts = expanded
     state.query = section == .checkSource ? ShotSettings.checkQuery : ""
-    state.pageNumber = section == .checkSource && ShotSettings.checkQuery.allSatisfy(\.isHexDigit) ? "42" : ""
     try render(
       MainWindow(model: model, useChinese: .constant(chinese), state: state, version: shownVersion), width: 760, height: height,
       to: output.appendingPathComponent(name + ".png"))
@@ -168,7 +167,7 @@ func run() async throws {
     author: "Ines Varga", publisher: "Lagoon University Press", year: "2004", firstPublishedYear: "1961", matchingPages: 178)
   model.sourceSearch.hasSearched = true
   model.sourceSearch.pages = [deltas]
-  try window("10-check-source-code", section: .checkSource)
+  try window("10-check-source-page", section: .checkSource)
 
   ShotSettings.checkQuery = "delta front sediment"
   model.sourceSearch.searchedWords = ["delta", "front", "sediment"]
